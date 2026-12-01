@@ -1,2 +1,2 @@
-# GAR
+# RAG
 DGPTCrazy Thursday Squad
