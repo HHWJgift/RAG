@@ -2,7 +2,7 @@
 
 **DGPTCrazy Thursday Squad** · 知识库 RAG 项目（v0.1）
 
-一套 `docker compose` 拉起的 RAG 开发环境：**Qdrant + MySQL + PostgreSQL + MinIO + Ollama + Python 3.12 后端**。
+一套 `docker compose` 拉起的 RAG 开发环境：**Qdrant + MySQL + MinIO + Ollama + Python 3.12 后端**。
 
 队友只需要安装 Docker Desktop，`git clone` 后一条命令即可拉起全部容器；后端由 `Dockerfile` 自动构建，本地模型由 `ollama-init` 自动拉取。
 
@@ -36,7 +36,7 @@ docker compose --profile local-llm up -d --build
 
 首次启动会自动完成：
 
-1. 拉取 Qdrant / MySQL / PostgreSQL / MinIO / Ollama 公共镜像；
+1. 拉取 Qdrant / MySQL / MinIO / Ollama 公共镜像；
 2. 按 `Dockerfile` 构建 Python 3.12 后端 `rag-app`；
 3. `ollama-init` 自动拉取 `qwen3.5:4b`（约 3.3GB）和 `bge-m3`（约 1.2GB）。
 
@@ -49,8 +49,7 @@ docker compose --profile local-llm up -d --build
 | 后端健康检查 | http://localhost:8000/health |
 | 后端 API 文档 | http://localhost:8000/docs |
 | Qdrant 控制台 | http://localhost:6333/dashboard |
-| MySQL | localhost:**13306**，root / rag123456，库 `rag` |
-| PostgreSQL | localhost:5432，rag / rag123456，库 `rag` |
+| MySQL | localhost:**5432**，root / rag123456，库 `rag` |
 | MinIO S3 API | localhost:9000，minioadmin / minioadmin123 |
 | Ollama | localhost:11434 |
 
@@ -64,7 +63,7 @@ docker compose down               # 删除容器，数据卷保留
 docker compose down -v            # 连数据一起删除（慎用）
 ```
 
-> MySQL 映射到 **13306** 是为了避开宿主机可能已有的 MySQL 服务（3306）。
+> 已移除 PostgreSQL，MySQL 使用原来的 PostgreSQL 端口 **5432**（宿主机 3306 被本机 MySQL 服务占用）。
 
 ## 接口
 
@@ -107,7 +106,6 @@ curl.exe -H "Content-Type: application/json" --data-binary "@question.json" http
 | `DEEPSEEK_API_KEY` | 空 | 用云端对话时填写 |
 | `ZHIPU_API_KEY` | 空 | 用 glm-embedding 时填写 |
 | `MYSQL_ROOT_PASSWORD` | `rag123456` | MySQL 密码 |
-| `POSTGRES_PASSWORD` | `rag123456` | PostgreSQL 密码 |
 | `MINIO_ROOT_USER/PASSWORD` | `minioadmin` / `minioadmin123` | MinIO 账号 |
 | `MINIO_BUCKET` | `rag-documents` | 文件桶，后端启动时自动创建 |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `800` / `150` | 切片长度与冗余重叠 |
@@ -136,7 +134,7 @@ EMBEDDING_DIM=1024   # 按 glm-embedding 实际维度调整
 
 ## 常见问题
 
-- **MySQL 端口**：宿主机 3306 常被本机 MySQL 占用，容器 MySQL 对外是 **13306**；容器内互连用 `mysql:3306`。
+- **MySQL 端口**：已移除 PostgreSQL，MySQL 对外使用 **5432**（宿主机 3306 常被本机 MySQL 占用）；容器内互连仍用 `mysql:3306`。
 - **MinIO 控制台**：MinIO 开源版已归档，当前使用 `bitnamilegacy/minio:latest`，**不带 Web 控制台**（9001 无 UI），用 `mc` 或 S3 API 管理。
 - **Windows 控制台中文乱码**：运行 Python 前设置 `PYTHONIOENCODING=utf-8`，或 `chcp 65001`。
 - **首次问答很慢**：本地模型为 CPU 推理，首次加载需要时间；有 NVIDIA 显卡可给 ollama 服务配置 GPU。
@@ -153,5 +151,5 @@ EMBEDDING_DIM=1024   # 按 glm-embedding 实际维度调整
 - 向量库：Qdrant
 - 本地模型：qwen3.5:4b + bge-m3；云端：deepseek-4.1-flash + glm-embedding，可切换
 - 文件存储：MinIO（S3 协议）
-- 关系库：MySQL / PostgreSQL
+- 关系库：MySQL
 - 不部署 Coze / Dify
