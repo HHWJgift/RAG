@@ -59,8 +59,6 @@ services:
       args:
         PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
     image: ${IMAGE_REPO:-rag-app}:${IMAGE_TAG:-0.1.0}
-    # 本地构建镜像，禁止 compose 尝试从镜像仓库拉取
-    pull_policy: build
     container_name: rag-app
     environment:
       QDRANT_URL: http://qdrant:6333
@@ -109,6 +107,14 @@ services:
       - ollama_data:/root/.ollama
     environment:
       TZ: Asia/Shanghai
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]                      # ← 从这里开始新增
+    
     profiles: ["local-llm"]
     restart: unless-stopped
 

@@ -14,6 +14,8 @@
   MinIO     minio:9000
 """
 
+import base64
+import datetime
 import io
 import mimetypes
 import os
@@ -24,6 +26,7 @@ from contextlib import asynccontextmanager
 from urllib.parse import quote
 
 import httpx
+import pymysql
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
@@ -61,6 +64,12 @@ MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "minioadmin123")
 MINIO_BUCKET = os.getenv("MINIO_BUCKET", "rag-documents")
 MINIO_SECURE = os.getenv("MINIO_SECURE", "false").lower() == "true"
 
+DB_HOST = os.getenv("DB_HOST", "mysql")
+DB_PORT = int(os.getenv("DB_PORT", "3306"))
+DB_USER = os.getenv("DB_USER", "root")
+DB_PASSWORD = os.getenv("DB_PASSWORD", "rag123456")
+DB_NAME = os.getenv("DB_NAME", "rag")
+
 CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "800"))
 CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "150"))
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "50"))
@@ -91,6 +100,34 @@ def ensure_collection() -> None:
         )
 
 
+def _db_connection():
+    return pymysql.connect(
+        host=DB_HOST,
+        port=DB_PORT,
+        user=DB_USER,
+        password=DB_PASSWORD,
+        database=DB_NAME,
+        charset="utf8mb4",
+    )
+
+
+def init_mysql() -> None:
+    conn = _db_connection()
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "CREATE TABLE IF NOT EXISTS documents ("
+                "id VARCHAR(36) PRIMARY KEY, "
+                "filename VARCHAR(255), "
+                "size INT, "
+                "chunk_count INT, "
+                "created_at DATETIME)"
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def init_with_retry() -> None:
     last_error = None
     for _ in range(30):
@@ -107,6 +144,7 @@ def init_with_retry() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_with_retry()
+    init_mysql()
     yield
 
 
@@ -163,8 +201,41 @@ def _embed_glm(texts: list[str]) -> list[list[float]]:
 
 
 # ===== 文档解析与切片 =====
+def _parse_with_glm_ocr(data: bytes) -> str:
+    if not ZHIPU_API_KEY:
+        raise RuntimeError("触发智谱 OCR 降级但未配置 ZHIPU_API_KEY")
+    base64_str = base64.b64encode(data).decode("utf-8")
+    payload = {
+        "model": "glm-4.6v-flash",
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "请提取图片中的所有文字并直接返回"},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/jpeg;base64,{base64_str}"},
+                    },
+                ],
+            }
+        ],
+    }
+    headers = {"Authorization": f"Bearer {ZHIPU_API_KEY}"}
+    with httpx.Client(timeout=300) as client:
+        resp = client.post(
+            f"{GLM_BASE_URL}/chat/completions",
+            headers=headers,
+            json=payload,
+        )
+        resp.raise_for_status()
+        result = resp.json()
+        return result["choices"][0]["message"]["content"]
+
+
 def parse_document(filename: str, data: bytes) -> str:
     ext = os.path.splitext(filename)[1].lower()
+    if ext == ".doc":
+        raise ValueError("暂不支持老版 .doc 格式，请将文件另存为 .docx 或 .pdf 后重新上传。")
     if ext in TEXT_EXTS:
         for encoding in ("utf-8", "gb18030", "latin-1"):
             try:
@@ -175,7 +246,14 @@ def parse_document(filename: str, data: bytes) -> str:
 
     result = markitdown.convert_stream(io.BytesIO(data), file_extension=ext)
     text = getattr(result, "text_content", None) or getattr(result, "markdown", None) or ""
-    return str(text)
+    text = str(text)
+
+    if len(text.replace(" ", "")) > 50:
+        return text
+    if ext in {".pdf", ".png", ".jpg", ".jpeg"}:
+        print("检测到疑似扫描件，触发智谱 OCR 降级...")
+        return _parse_with_glm_ocr(data)
+    return text
 
 
 def chunk_text(text: str, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> list[str]:
@@ -349,6 +427,18 @@ def upload_document(file: UploadFile = File(...)):
             pass
         raise HTTPException(status_code=500, detail=f"入库失败: {exc}")
 
+    conn = _db_connection()
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO documents (id, filename, size, chunk_count, created_at) "
+                "VALUES (%s, %s, %s, %s, %s)",
+                (doc_id, filename, len(data), len(chunks), datetime.datetime.now()),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
     return {
         "document_id": doc_id,
         "filename": filename,
@@ -359,37 +449,24 @@ def upload_document(file: UploadFile = File(...)):
 
 @app.get("/api/documents")
 def list_documents():
-    docs: dict[str, dict] = {}
+    conn = _db_connection()
     try:
-        for obj in minio_client.list_objects(MINIO_BUCKET, recursive=True):
-            parts = obj.object_name.split("/", 1)
-            if len(parts) != 2:
-                continue
-            doc_id, filename = parts
-            item = docs.setdefault(
-                doc_id,
-                {"document_id": doc_id, "filename": filename, "size": 0, "updated_at": None},
+        with conn.cursor(pymysql.cursors.DictCursor) as cursor:
+            cursor.execute(
+                "SELECT id as document_id, filename, size, chunk_count, created_at FROM documents"
             )
-            item["size"] += int(obj.size or 0)
-            if obj.last_modified:
-                item["updated_at"] = obj.last_modified.isoformat()
-    except S3Error as exc:
-        raise HTTPException(status_code=500, detail=f"MinIO 读取失败: {exc}")
+            rows = cursor.fetchall()
+    finally:
+        conn.close()
 
-    for doc_id, item in docs.items():
-        try:
-            count = qdrant.count(
-                collection_name=QDRANT_COLLECTION,
-                count_filter=qm.Filter(
-                    must=[qm.FieldCondition(key="document_id", match=qm.MatchValue(value=doc_id))]
-                ),
-                exact=True,
-            )
-            item["chunks"] = count.count
-        except Exception:
-            item["chunks"] = None
+    documents = []
+    for row in rows:
+        row = dict(row)
+        if row.get("created_at") is not None:
+            row["created_at"] = row["created_at"].isoformat()
+        documents.append(row)
 
-    return {"documents": list(docs.values())}
+    return {"documents": documents}
 
 
 @app.get("/api/documents/{doc_id}")
@@ -446,6 +523,14 @@ def delete_document(doc_id: str):
 
     if removed == 0:
         raise HTTPException(status_code=404, detail="文档不存在")
+
+    conn = _db_connection()
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("DELETE FROM documents WHERE id = %s", (doc_id,))
+        conn.commit()
+    finally:
+        conn.close()
 
     return {"deleted": doc_id, "files": removed}
 

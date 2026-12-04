@@ -42,8 +42,6 @@ docker compose --profile local-llm up -d --build
 
 > 不用本地模型可去掉 `--profile local-llm`，并在 `.env` 中把 `CHAT_PROVIDER` / `EMBEDDING_PROVIDER` 切换为云端。
 
-> 需要预拉公共镜像时用 `docker compose --profile local-llm pull --ignore-buildable`；**不要直接 `docker compose pull`**，它会尝试拉取本地构建的 `rag-app` 并报 `pull access denied`。`app` 服务已设置 `pull_policy: build`，`up` 时会强制构建。
-
 ## 启动后验证
 
 | 服务 | 地址 / 账号 |
@@ -73,7 +71,7 @@ docker compose down -v            # 连数据一起删除（慎用）
 |---|---|---|
 | GET | `/health` | 健康检查（Qdrant / Ollama / MinIO） |
 | POST | `/api/documents` | 上传文档（form-data: `file`），自动解析、切片、向量化、入库 |
-| GET | `/api/documents` | 文档列表 |
+| GET | `/api/documents` | 文档列表（由 MySQL 提供） |
 | GET | `/api/documents/{id}` | 文档预览（`?download=1` 下载） |
 | DELETE | `/api/documents/{id}` | 删除文档（MinIO 文件 + Qdrant 向量） |
 | POST | `/api/chat` | RAG 问答，返回答案与引用片段 |
@@ -126,7 +124,6 @@ EMBEDDING_DIM=1024   # 按 glm-embedding 实际维度调整
 ## 镜像与分发说明
 
 - **不提交镜像 tar**：公共镜像由 compose 自动拉取，后端由 Dockerfile 构建；GitHub 单文件 100MB 限制也不允许提交大镜像。
-- **`rag-app` 只能构建，不能拉取**：它是本地镜像，`app` 服务已设 `pull_policy: build`；预拉公共镜像请用 `--ignore-buildable`，否则 compose 会尝试从镜像仓库拉 `rag-app` 并失败。
 - 国内网络拉取失败时：给 Docker Desktop 配置代理，或在 `daemon.json` 配置镜像加速。
 - 完全离线场景才需要 `docker save` 导出镜像，用网盘/移动硬盘分发后 `docker load`。
 - 如果要把后端镜像发到镜像仓库：
@@ -141,12 +138,14 @@ EMBEDDING_DIM=1024   # 按 glm-embedding 实际维度调整
 - **MinIO 控制台**：MinIO 开源版已归档，当前使用 `bitnamilegacy/minio:latest`，**不带 Web 控制台**（9001 无 UI），用 `mc` 或 S3 API 管理。
 - **Windows 控制台中文乱码**：运行 Python 前设置 `PYTHONIOENCODING=utf-8`，或 `chcp 65001`。
 - **首次问答很慢**：本地模型为 CPU 推理，首次加载需要时间；有 NVIDIA 显卡可给 ollama 服务配置 GPU。
-- **报错 `rag-app:0.1.0` / pull access denied**：`rag-app` 不是公共镜像，不能拉取。用 `docker compose --profile local-llm up -d --build` 构建，或预拉公共镜像时加 `--ignore-buildable`。
 - **模型没拉下来**：`docker compose logs ollama-init` 查看，或手动执行
   ```bash
   docker compose exec ollama ollama pull qwen3.5:4b
   docker compose exec ollama ollama pull bge-m3
   ```
+
+- **.doc 格式拦截**：老版 `.doc` 文件暂不支持上传，请另存为 `.docx` 或 `.pdf` 后重新上传。
+- **智能降级路由**：上传 PDF / 图片时，若解析出的文本过少（疑似扫描件），会自动调用智谱 OCR（`glm-4.6v-flash`）提取文字，需在 `.env` 中配置 `ZHIPU_API_KEY`。
 
 ## 技术选型（11.24 会议）
 
