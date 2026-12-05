@@ -372,79 +372,91 @@ def health():
 
 
 @app.post("/api/documents")
-def upload_document(file: UploadFile = File(...)):
-    filename = os.path.basename(file.filename or "unnamed")
-    data = file.file.read()
-    if not data:
-        raise HTTPException(status_code=400, detail="文件为空")
-    if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
-        raise HTTPException(status_code=413, detail=f"文件超过 {MAX_UPLOAD_MB}MB 限制")
+def upload_document(files: list[UploadFile] = File(...)):
+    results = []
 
-    doc_id = str(uuid.uuid4())
-    object_name = f"{doc_id}/{filename}"
-    content_type = file.content_type or mimetypes.guess_type(filename)[0] or "application/octet-stream"
-
-    try:
-        minio_client.put_object(
-            MINIO_BUCKET,
-            object_name,
-            io.BytesIO(data),
-            length=len(data),
-            content_type=content_type,
-        )
-    except S3Error as exc:
-        raise HTTPException(status_code=500, detail=f"MinIO 存储失败: {exc}")
-
-    try:
-        text = parse_document(filename, data)
-        chunks = chunk_text(text)
-        if not chunks:
-            raise ValueError("未解析出可用文本")
-        vectors = embed_texts(chunks)
-        if len(vectors) != len(chunks):
-            raise ValueError("向量数量与切片数量不一致")
-
-        points = [
-            qm.PointStruct(
-                id=str(uuid.uuid4()),
-                vector=vector,
-                payload={
-                    "document_id": doc_id,
-                    "filename": filename,
-                    "chunk_index": index,
-                    "text": chunk,
-                    "object_name": object_name,
-                    "created_at": time.time(),
-                },
-            )
-            for index, (chunk, vector) in enumerate(zip(chunks, vectors))
-        ]
-        qdrant.upsert(collection_name=QDRANT_COLLECTION, points=points)
-    except Exception as exc:
+    for file in files:
+        filename = os.path.basename(file.filename or "unnamed")
         try:
-            minio_client.remove_object(MINIO_BUCKET, object_name)
-        except Exception:
-            pass
-        raise HTTPException(status_code=500, detail=f"入库失败: {exc}")
+            data = file.file.read()
+            if not data:
+                raise ValueError("文件为空")
+            if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
+                raise ValueError(f"文件超过 {MAX_UPLOAD_MB}MB 限制")
 
-    conn = _db_connection()
-    try:
-        with conn.cursor() as cursor:
-            cursor.execute(
-                "INSERT INTO documents (id, filename, size, chunk_count, created_at) "
-                "VALUES (%s, %s, %s, %s, %s)",
-                (doc_id, filename, len(data), len(chunks), datetime.datetime.now()),
-            )
-        conn.commit()
-    finally:
-        conn.close()
+            doc_id = str(uuid.uuid4())
+            object_name = f"{doc_id}/{filename}"
+            content_type = file.content_type or mimetypes.guess_type(filename)[0] or "application/octet-stream"
 
-    return {
-        "document_id": doc_id,
-        "filename": filename,
-        "chunks": len(chunks),
-        "size": len(data),
-    }
+            try:
+                minio_client.put_object(
+                    MINIO_BUCKET,
+                    object_name,
+                    io.BytesIO(data),
+                    length=len(data),
+                    content_type=content_type,
+                )
+            except S3Error as exc:
+                raise ValueError(f"MinIO 存储失败: {exc}")
+
+            try:
+                text = parse_document(filename, data)
+                chunks = chunk_text(text)
+                if not chunks:
+                    raise ValueError("未解析出可用文本")
+                vectors = embed_texts(chunks)
+                if len(vectors) != len(chunks):
+                    raise ValueError("向量数量与切片数量不一致")
+
+                points = [
+                    qm.PointStruct(
+                        id=str(uuid.uuid4()),
+                        vector=vector,
+                        payload={
+                            "document_id": doc_id,
+                            "filename": filename,
+                            "chunk_index": index,
+                            "text": chunk,
+                            "object_name": object_name,
+                            "created_at": time.time(),
+                        },
+                    )
+                    for index, (chunk, vector) in enumerate(zip(chunks, vectors))
+                ]
+                qdrant.upsert(collection_name=QDRANT_COLLECTION, points=points)
+            except Exception as exc:
+                try:
+                    minio_client.remove_object(MINIO_BUCKET, object_name)
+                except Exception:
+                    pass
+                raise ValueError(f"入库失败: {exc}")
+
+            conn = _db_connection()
+            try:
+                with conn.cursor() as cursor:
+                    cursor.execute(
+                        "INSERT INTO documents (id, filename, size, chunk_count, created_at) "
+                        "VALUES (%s, %s, %s, %s, %s)",
+                        (doc_id, filename, len(data), len(chunks), datetime.datetime.now()),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+
+            results.append({
+                "filename": filename,
+                "status": "success",
+                "document_id": doc_id,
+                "chunks": len(chunks),
+            })
+        except Exception as exc:
+            results.append({
+                "filename": filename,
+                "status": "error",
+                "error": str(exc),
+            })
+
+    return results
 
 
 @app.get("/api/documents")
@@ -501,6 +513,22 @@ def preview_document(doc_id: str, download: bool = False):
 
 @app.delete("/api/documents/{doc_id}")
 def delete_document(doc_id: str):
+    # ===== 1. MySQL：删除文档元数据记录 =====
+    removed_records = 0
+    try:
+        conn = _db_connection()
+        try:
+            with conn.cursor() as cursor:
+                removed_records = cursor.execute("DELETE FROM documents WHERE id = %s", (doc_id,))
+            conn.commit()
+        finally:
+            conn.close()
+        print(f"已清理 MySQL: {doc_id}（{removed_records} 条记录）")
+    except Exception as exc:
+        print(f"清理 MySQL 失败: {exc}")
+        raise HTTPException(status_code=500, detail=f"删除数据库记录失败: {exc}")
+
+    # ===== 2. Qdrant：删除该文档的全部向量（wait=True 确保删除真正生效） =====
     try:
         qdrant.delete(
             collection_name=QDRANT_COLLECTION,
@@ -509,30 +537,28 @@ def delete_document(doc_id: str):
                     must=[qm.FieldCondition(key="document_id", match=qm.MatchValue(value=doc_id))]
                 )
             ),
+            wait=True,
         )
+        print(f"已清理 Qdrant: {doc_id}")
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"删除向量失败: {exc}")
+        print(f"清理 Qdrant 失败: {exc}")
 
-    removed = 0
+    # ===== 3. MinIO：删除该文档前缀下的所有原始文件 =====
+    removed_files = 0
     try:
-        for obj in minio_client.list_objects(MINIO_BUCKET, prefix=f"{doc_id}/", recursive=True):
+        objects = list(minio_client.list_objects(MINIO_BUCKET, prefix=f"{doc_id}/", recursive=True))
+        for obj in objects:
             minio_client.remove_object(MINIO_BUCKET, obj.object_name)
-            removed += 1
+            removed_files += 1
+        print(f"已清理 MinIO: {doc_id}（{removed_files} 个文件）")
     except S3Error as exc:
-        raise HTTPException(status_code=500, detail=f"删除文件失败: {exc}")
+        print(f"清理 MinIO 失败: {exc}")
 
-    if removed == 0:
+    # 数据库和文件都不存在时才视为文档不存在（避免清理完残留数据还报 404）
+    if removed_records == 0 and removed_files == 0:
         raise HTTPException(status_code=404, detail="文档不存在")
 
-    conn = _db_connection()
-    try:
-        with conn.cursor() as cursor:
-            cursor.execute("DELETE FROM documents WHERE id = %s", (doc_id,))
-        conn.commit()
-    finally:
-        conn.close()
-
-    return {"deleted": doc_id, "files": removed}
+    return {"deleted": doc_id, "files": removed_files}
 
 
 @app.post("/api/chat")

@@ -70,7 +70,7 @@ docker compose down -v            # 连数据一起删除（慎用）
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/health` | 健康检查（Qdrant / Ollama / MinIO） |
-| POST | `/api/documents` | 上传文档（form-data: `file`），自动解析、切片、向量化、入库 |
+| POST | `/api/documents` | 上传文档（form-data: `files`，支持多文件），自动解析、切片、向量化、入库 |
 | GET | `/api/documents` | 文档列表（由 MySQL 提供） |
 | GET | `/api/documents/{id}` | 文档预览（`?download=1` 下载） |
 | DELETE | `/api/documents/{id}` | 删除文档（MinIO 文件 + Qdrant 向量） |
@@ -79,7 +79,7 @@ docker compose down -v            # 连数据一起删除（慎用）
 上传与问答示例（Windows 下中文请用 UTF-8 文件，避免 GBK 乱码）：
 
 ```powershell
-curl.exe -F "file=@D:\docs\产品手册.pdf" http://localhost:8000/api/documents
+curl.exe -F "files=@D:\docs\产品手册.pdf" -F "files=@D:\docs\说明.docx" http://localhost:8000/api/documents
 curl.exe http://localhost:8000/api/documents
 ```
 
