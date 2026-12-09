@@ -26,10 +26,11 @@ from contextlib import asynccontextmanager
 from urllib.parse import quote
 
 import httpx
-import pymysql
+import psycopg2
+import psycopg2.extras
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from markitdown import MarkItDown
 from minio import Minio
 from minio.error import S3Error
@@ -64,11 +65,11 @@ MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "minioadmin123")
 MINIO_BUCKET = os.getenv("MINIO_BUCKET", "rag-documents")
 MINIO_SECURE = os.getenv("MINIO_SECURE", "false").lower() == "true"
 
-DB_HOST = os.getenv("DB_HOST", "mysql")
-DB_PORT = int(os.getenv("DB_PORT", "3306"))
+DB_HOST = os.getenv("DB_HOST", "postgres")
+DB_PORT = int(os.getenv("DB_PORT", "5432"))
 DB_USER = os.getenv("DB_USER", "root")
-DB_PASSWORD = os.getenv("DB_PASSWORD", "rag123456")
-DB_NAME = os.getenv("DB_NAME", "rag")
+DB_PASSWORD = os.getenv("POSTGRES_PASSWORD", "rag123456")
+DB_NAME = os.getenv("POSTGRES_DB", "rag")
 
 CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "800"))
 CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "150"))
@@ -101,17 +102,16 @@ def ensure_collection() -> None:
 
 
 def _db_connection():
-    return pymysql.connect(
+    return psycopg2.connect(
         host=DB_HOST,
         port=DB_PORT,
         user=DB_USER,
         password=DB_PASSWORD,
-        database=DB_NAME,
-        charset="utf8mb4",
+        dbname=DB_NAME,
     )
 
 
-def init_mysql() -> None:
+def init_postgres() -> None:
     conn = _db_connection()
     try:
         with conn.cursor() as cursor:
@@ -121,7 +121,7 @@ def init_mysql() -> None:
                 "filename VARCHAR(255), "
                 "size INT, "
                 "chunk_count INT, "
-                "created_at DATETIME)"
+                "created_at TIMESTAMP)"
             )
         conn.commit()
     finally:
@@ -144,7 +144,7 @@ def init_with_retry() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_with_retry()
-    init_mysql()
+    init_postgres()
     yield
 
 
@@ -463,7 +463,7 @@ def upload_document(files: list[UploadFile] = File(...)):
 def list_documents():
     conn = _db_connection()
     try:
-        with conn.cursor(pymysql.cursors.DictCursor) as cursor:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cursor:
             cursor.execute(
                 "SELECT id as document_id, filename, size, chunk_count, created_at FROM documents"
             )
@@ -511,21 +511,59 @@ def preview_document(doc_id: str, download: bool = False):
     return StreamingResponse(io.BytesIO(data), media_type=media_type, headers=headers)
 
 
+@app.get("/api/documents/{doc_id}/preview_text")
+def preview_document_text(doc_id: str):
+    try:
+        objects = list(
+            minio_client.list_objects(MINIO_BUCKET, prefix=f"{doc_id}/", recursive=True)
+        )
+    except S3Error as exc:
+        raise HTTPException(status_code=500, detail=f"MinIO 读取失败: {exc}")
+
+    if not objects:
+        raise HTTPException(status_code=404, detail="文档不存在")
+
+    obj = objects[0]
+    filename = obj.object_name.split("/", 1)[1] if "/" in obj.object_name else obj.object_name
+    try:
+        response = minio_client.get_object(MINIO_BUCKET, obj.object_name)
+        try:
+            data = response.read()
+        finally:
+            response.close()
+            response.release_conn()
+    except S3Error as exc:
+        raise HTTPException(status_code=500, detail=f"MinIO 读取失败: {exc}")
+
+    try:
+        ext = os.path.splitext(filename)[1].lower()
+        result = markitdown.convert_stream(io.BytesIO(data), file_extension=ext)
+        text = getattr(result, "text_content", None) or getattr(result, "markdown", None) or ""
+        text = str(text).strip()
+        if not text:
+            raise ValueError("未解析出可用文本")
+    except Exception:
+        text = "该文件暂不支持文本预览，请下载查看"
+
+    return Response(content=text, media_type="text/plain")
+
+
 @app.delete("/api/documents/{doc_id}")
 def delete_document(doc_id: str):
-    # ===== 1. MySQL：删除文档元数据记录 =====
+    # ===== 1. PostgreSQL：删除文档元数据记录 =====
     removed_records = 0
     try:
         conn = _db_connection()
         try:
             with conn.cursor() as cursor:
-                removed_records = cursor.execute("DELETE FROM documents WHERE id = %s", (doc_id,))
+                cursor.execute("DELETE FROM documents WHERE id = %s", (doc_id,))
+                removed_records = cursor.rowcount
             conn.commit()
         finally:
             conn.close()
-        print(f"已清理 MySQL: {doc_id}（{removed_records} 条记录）")
+        print(f"已清理 PostgreSQL: {doc_id}（{removed_records} 条记录）")
     except Exception as exc:
-        print(f"清理 MySQL 失败: {exc}")
+        print(f"清理 PostgreSQL 失败: {exc}")
         raise HTTPException(status_code=500, detail=f"删除数据库记录失败: {exc}")
 
     # ===== 2. Qdrant：删除该文档的全部向量（wait=True 确保删除真正生效） =====

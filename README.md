@@ -2,7 +2,7 @@
 
 **DGPTCrazy Thursday Squad** · 知识库 RAG 项目（v0.1）
 
-一套 `docker compose` 拉起的 RAG 开发环境：**Qdrant + MySQL + MinIO + Ollama + Python 3.12 后端**。
+一套 `docker compose` 拉起的 RAG 开发环境：**Qdrant + PostgreSQL + MinIO + Ollama + Python 3.12 后端**。
 
 队友只需要安装 Docker Desktop，`git clone` 后一条命令即可拉起全部容器；后端由 `Dockerfile` 自动构建，本地模型由 `ollama-init` 自动拉取。
 
@@ -16,6 +16,7 @@ rag-project/
 ├─ main.py              # FastAPI 后端（上传/解析/切片/向量化/检索/问答）
 ├─ README.md            # 本文件
 ├─ .env.example         # 配置模板（复制为 .env 后修改）
+├─ local_data/          # 数据持久化目录（postgres/qdrant/minio/ollama，首次启动自动创建）
 ├─ .gitignore
 └─ .dockerignore
 ```
@@ -36,9 +37,11 @@ docker compose --profile local-llm up -d --build
 
 首次启动会自动完成：
 
-1. 拉取 Qdrant / MySQL / MinIO / Ollama 公共镜像；
+1. 拉取 Qdrant / PostgreSQL / MinIO / Ollama 公共镜像；
 2. 按 `Dockerfile` 构建 Python 3.12 后端 `rag-app`；
 3. `ollama-init` 自动拉取 `qwen3.5:4b`（约 3.3GB）和 `bge-m3`（约 1.2GB）。
+
+> 首次运行前请先按下方[「环境变量配置」](#环境变量配置首次运行必读)创建 `.env`，否则 compose 会因缺少必填变量而报错。
 
 > 不用本地模型可去掉 `--profile local-llm`，并在 `.env` 中把 `CHAT_PROVIDER` / `EMBEDDING_PROVIDER` 切换为云端。
 
@@ -49,8 +52,8 @@ docker compose --profile local-llm up -d --build
 | 后端健康检查 | http://localhost:8000/health |
 | 后端 API 文档 | http://localhost:8000/docs |
 | Qdrant 控制台 | http://localhost:6333/dashboard |
-| MySQL | localhost:**5432**，root / rag123456，库 `rag` |
-| MinIO S3 API | localhost:9000，minioadmin / minioadmin123 |
+| PostgreSQL | localhost:**5432**，用户 `root`，密码与库名见 `.env` |
+| MinIO S3 API | localhost:9000，账号密码见 `.env` |
 | Ollama | localhost:11434 |
 
 ```bash
@@ -59,11 +62,11 @@ docker compose logs -f app        # 后端日志
 docker compose logs ollama-init   # 模型拉取日志
 docker compose stop               # 停止
 docker compose up -d              # 再次启动
-docker compose down               # 删除容器，数据卷保留
-docker compose down -v            # 连数据一起删除（慎用）
+docker compose down               # 删除容器，数据保留在 ./local_data
+docker compose down -v            # 删除容器（数据在 ./local_data，不会被删）
 ```
 
-> 已移除 PostgreSQL，MySQL 使用原来的 PostgreSQL 端口 **5432**（宿主机 3306 被本机 MySQL 服务占用）。
+> 关系库已改回 PostgreSQL 16（`postgres:16-alpine`），直接使用标准端口 **5432**；容器内互连用 `postgres:5432`，数据目录挂载到 `./local_data/postgres`。
 
 ## 接口
 
@@ -71,8 +74,9 @@ docker compose down -v            # 连数据一起删除（慎用）
 |---|---|---|
 | GET | `/health` | 健康检查（Qdrant / Ollama / MinIO） |
 | POST | `/api/documents` | 上传文档（form-data: `files`，支持多文件），自动解析、切片、向量化、入库 |
-| GET | `/api/documents` | 文档列表（由 MySQL 提供） |
-| GET | `/api/documents/{id}` | 文档预览（`?download=1` 下载） |
+| GET | `/api/documents` | 文档列表（由 PostgreSQL 提供） |
+| GET | `/api/documents/{id}` | 文档预览/下载原文件（`?download=1` 下载） |
+| GET | `/api/documents/{id}/preview_text` | 文档纯文本预览（MarkItDown 解析 PDF / Word / PPT，返回 `text/plain`；图片等无法解析时返回提示文字） |
 | DELETE | `/api/documents/{id}` | 删除文档（MinIO 文件 + Qdrant 向量） |
 | POST | `/api/chat` | RAG 问答，返回答案与引用片段 |
 
@@ -94,7 +98,26 @@ curl.exe -H "Content-Type: application/json" --data-binary "@question.json" http
 
 ## 配置（.env）
 
-复制 `.env.example` 为 `.env` 后按需修改；**不复制也能用默认本地配置启动**。
+### 环境变量配置（首次运行必读）
+
+首次运行前，需要把 `.env.example` 复制为 `.env`，并填入真实的密码和 API Key（`.env` 已被 `.gitignore` 忽略，不会提交到仓库）：
+
+```bash
+cp .env.example .env              # Windows PowerShell: Copy-Item .env.example .env
+```
+
+| 变量 | 是否必填 | 说明 |
+|---|---|---|
+| `POSTGRES_PASSWORD` | 必填 | PostgreSQL 密码 |
+| `POSTGRES_DB` | 必填 | PostgreSQL 数据库名（如 `rag`） |
+| `MINIO_ROOT_USER` | 必填 | MinIO 账号 |
+| `MINIO_ROOT_PASSWORD` | 必填 | MinIO 密码 |
+| `ZHIPU_API_KEY` | 按需 | 使用 glm 向量 / 扫描件 OCR 时填写 |
+| `DEEPSEEK_API_KEY` | 按需 | 使用云端对话时填写 |
+
+> 必填变量在 `docker-compose.yml` 中使用 `${VAR:?提示}` 语法：缺失或为空时 `docker compose` 会**直接报错**并提示变量名，例如 `POSTGRES_PASSWORD must be set in .env`。
+
+### 其他可调参数（均有默认值，可不填）
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
@@ -103,10 +126,6 @@ curl.exe -H "Content-Type: application/json" --data-binary "@question.json" http
 | `EMBEDDING_PROVIDER` | `ollama` | `ollama` 本地 / `glm` 云端 |
 | `EMBEDDING_MODEL` | `bge-m3` | 本地向量模型（1024 维） |
 | `EMBEDDING_DIM` | `1024` | 必须与向量模型输出维度一致 |
-| `DEEPSEEK_API_KEY` | 空 | 用云端对话时填写 |
-| `ZHIPU_API_KEY` | 空 | 用 glm-embedding 时填写 |
-| `MYSQL_ROOT_PASSWORD` | `rag123456` | MySQL 密码 |
-| `MINIO_ROOT_USER/PASSWORD` | `minioadmin` / `minioadmin123` | MinIO 账号 |
 | `MINIO_BUCKET` | `rag-documents` | 文件桶，后端启动时自动创建 |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `800` / `150` | 切片长度与冗余重叠 |
 
@@ -134,7 +153,8 @@ EMBEDDING_DIM=1024   # 按 glm-embedding 实际维度调整
 
 ## 常见问题
 
-- **MySQL 端口**：已移除 PostgreSQL，MySQL 对外使用 **5432**（宿主机 3306 常被本机 MySQL 占用）；容器内互连仍用 `mysql:3306`。
+- **PostgreSQL 端口**：关系库为 PostgreSQL 16，对外使用 **5432**；容器内互连用 `postgres:5432`。
+- **数据持久化**：所有服务数据通过本地目录挂载到 `./local_data/`（`postgres/`、`qdrant/`、`minio/`、`ollama/`），`docker compose down` 不会删除；要彻底清空请手动删除该目录。
 - **MinIO 控制台**：MinIO 开源版已归档，当前使用 `bitnamilegacy/minio:latest`，**不带 Web 控制台**（9001 无 UI），用 `mc` 或 S3 API 管理。
 - **Windows 控制台中文乱码**：运行 Python 前设置 `PYTHONIOENCODING=utf-8`，或 `chcp 65001`。
 - **首次问答很慢**：本地模型为 CPU 推理，首次加载需要时间；有 NVIDIA 显卡可给 ollama 服务配置 GPU。
@@ -150,9 +170,9 @@ EMBEDDING_DIM=1024   # 按 glm-embedding 实际维度调整
 ## 技术选型（11.24 会议）
 
 - 后端：Python 3.12 + FastAPI
-- 文档解析：markitdown
+- 文档解析：markitdown（PDF / Word / PPT，扫描件走智谱 OCR 降级）
 - 向量库：Qdrant
 - 本地模型：qwen3.5:4b + bge-m3；云端：deepseek-4.1-flash + glm-embedding，可切换
 - 文件存储：MinIO（S3 协议）
-- 关系库：MySQL
+- 关系库：PostgreSQL 16
 - 不部署 Coze / Dify

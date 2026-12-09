@@ -11,26 +11,23 @@ services:
       - "6333:6333"   # HTTP API / Web 控制台 http://localhost:6333/dashboard
       - "6334:6334"   # gRPC
     volumes:
-      - qdrant_data:/qdrant/storage
+      - ./local_data/qdrant:/qdrant/storage
     restart: unless-stopped
 
-  mysql:
-    image: mysql:8.4
-    container_name: rag-mysql
+  postgres:
+    image: postgres:16-alpine
+    container_name: rag-postgres
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rag123456}
-      MYSQL_DATABASE: ${MYSQL_DATABASE:-rag}
+      POSTGRES_USER: root
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set in .env}
       TZ: Asia/Shanghai
-    command:
-      - --character-set-server=utf8mb4
-      - --collation-server=utf8mb4_unicode_ci
     ports:
-      # 已删除 PostgreSQL，MySQL 接管 5432；宿主机 3306 被本机 MySQL80 占用
-      - "5432:3306"
+      - "5432:5432"
     volumes:
-      - mysql_data:/var/lib/mysql
+      - ./local_data/postgres:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-rag123456}"]
+      test: ["CMD-SHELL", "pg_isready -U root"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -42,14 +39,14 @@ services:
     image: bitnamilegacy/minio:latest
     container_name: rag-minio
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set in .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set in .env}
       TZ: Asia/Shanghai
     ports:
       - "9000:9000"   # S3 API
       - "9001:9001"   # Web 控制台 http://localhost:9001
     volumes:
-      - minio_data:/bitnami/minio/data
+      - ./local_data/minio:/bitnami/minio/data
     restart: unless-stopped
 
   # Python 3.12 后端（FastAPI）
@@ -69,21 +66,28 @@ services:
       EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-ollama}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-bge-m3}
       EMBEDDING_DIM: ${EMBEDDING_DIM:-1024}
-      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY}
       DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com/v1}
       DEEPSEEK_CHAT_MODEL: ${DEEPSEEK_CHAT_MODEL:-deepseek-4.1-flash}
-      ZHIPU_API_KEY: ${ZHIPU_API_KEY:-}
+      ZHIPU_API_KEY: ${ZHIPU_API_KEY}
       GLM_BASE_URL: ${GLM_BASE_URL:-https://open.bigmodel.cn/api/paas/v4}
       GLM_EMBEDDING_MODEL: ${GLM_EMBEDDING_MODEL:-glm-embedding}
       MINIO_ENDPOINT: minio:9000
-      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin123}
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set in .env}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set in .env}
       MINIO_BUCKET: ${MINIO_BUCKET:-rag-documents}
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: root
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      DB_NAME: ${POSTGRES_DB:?POSTGRES_DB must be set in .env}
       CHUNK_SIZE: ${CHUNK_SIZE:-800}
       CHUNK_OVERLAP: ${CHUNK_OVERLAP:-150}
     ports:
       - "${APP_PORT:-8000}:8000"
     depends_on:
+      postgres:
+        condition: service_healthy
       qdrant:
         condition: service_started
       minio:
@@ -104,7 +108,7 @@ services:
     ports:
       - "11434:11434"
     volumes:
-      - ollama_data:/root/.ollama
+      - ./local_data/ollama:/root/.ollama
     environment:
       TZ: Asia/Shanghai
     deploy:
@@ -140,8 +144,3 @@ services:
     profiles: ["local-llm"]
     restart: "no"
 
-volumes:
-  qdrant_data:
-  mysql_data:
-  minio_data:
-  ollama_data:
