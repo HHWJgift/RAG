@@ -44,7 +44,7 @@ services:
       TZ: Asia/Shanghai
     ports:
       - "9000:9000"   # S3 API
-      - "9001:9001"   # Web 控制台 http://localhost:9001
+      - "9001:9001"   # 无 Web 控制台（Bitnami 归档镜像不带 UI），此端口仅保留映射备用
     volumes:
       - ./local_data/minio:/bitnami/minio/data
     restart: unless-stopped
@@ -70,6 +70,8 @@ services:
       DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com/v1}
       DEEPSEEK_CHAT_MODEL: ${DEEPSEEK_CHAT_MODEL:-deepseek-4.1-flash}
       ZHIPU_API_KEY: ${ZHIPU_API_KEY}
+      API_TOKEN: ${API_TOKEN:?API_TOKEN must be set in .env}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
       GLM_BASE_URL: ${GLM_BASE_URL:-https://open.bigmodel.cn/api/paas/v4}
       GLM_EMBEDDING_MODEL: ${GLM_EMBEDDING_MODEL:-glm-embedding}
       MINIO_ENDPOINT: minio:9000
@@ -85,6 +87,8 @@ services:
       CHUNK_OVERLAP: ${CHUNK_OVERLAP:-150}
     ports:
       - "${APP_PORT:-8000}:8000"
+    volumes:
+      - .:/app   # 开发模式：挂载源码，配合 uvicorn --reload 实时生效
     depends_on:
       postgres:
         condition: service_healthy
@@ -92,6 +96,9 @@ services:
         condition: service_started
       minio:
         condition: service_started
+      ollama:
+        condition: service_started
+        required: false   # ollama 属于 local-llm profile，未启用时不阻塞 app
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/health',timeout=5)"]
       interval: 15s
@@ -111,14 +118,15 @@ services:
       - ./local_data/ollama:/root/.ollama
     environment:
       TZ: Asia/Shanghai
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]                      # ← 从这里开始新增
-    
+    # 默认不申请 GPU：没有 NVIDIA 显卡或未安装 nvidia-container-toolkit 时，
+    # 声明 GPU 会导致容器启动失败。有显卡时取消下面注释即可启用。
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
     profiles: ["local-llm"]
     restart: unless-stopped
 

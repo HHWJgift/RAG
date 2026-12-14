@@ -23,4 +23,5 @@ COPY main.py ./
 
 EXPOSE 8000
 
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+# 开发模式：--reload 监听代码变更（生产部署请去掉该参数）
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]

@@ -72,18 +72,17 @@ docker compose down -v            # 删除容器（数据在 ./local_data，不�
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/health` | 健康检查（Qdrant / Ollama / MinIO） |
-| POST | `/api/documents` | 上传文档（form-data: `files`，支持多文件），自动解析、切片、向量化、入库 |
+| GET | `/health` | 健康检查（Qdrant / PostgreSQL / Ollama / MinIO） |
+| POST | `/api/documents` | 上传文档（form-data: `files`，支持多文件），需请求头 `X-API-Token`；仅支持 `.pdf` / `.docx` / `.txt` / `.md` |
 | GET | `/api/documents` | 文档列表（由 PostgreSQL 提供） |
-| GET | `/api/documents/{id}` | 文档预览/下载原文件（`?download=1` 下载） |
-| GET | `/api/documents/{id}/preview_text` | 文档纯文本预览（MarkItDown 解析 PDF / Word / PPT，返回 `text/plain`；图片等无法解析时返回提示文字） |
-| DELETE | `/api/documents/{id}` | 删除文档（MinIO 文件 + Qdrant 向量） |
-| POST | `/api/chat` | RAG 问答，返回答案与引用片段 |
+| GET | `/api/documents/{id}` | 用户预览：直接返回原文件流（原格式 + 正确 Content-Type，inline 预览；`?download=1` 下载），不做任何文本转换 |
+| DELETE | `/api/documents/{id}` | 删除文档（需请求头 `X-API-Token`；MinIO 文件 + Qdrant 向量 + PostgreSQL 记录） |
+| POST | `/api/chat` | RAG 问答（纯文本答案 + 引用片段，问题上限 500 字，问答记录写入 PostgreSQL） |
 
 上传与问答示例（Windows 下中文请用 UTF-8 文件，避免 GBK 乱码）：
 
 ```powershell
-curl.exe -F "files=@D:\docs\产品手册.pdf" -F "files=@D:\docs\说明.docx" http://localhost:8000/api/documents
+curl.exe -H "X-API-Token: 你的API_TOKEN" -F "files=@D:\docs\产品手册.pdf" -F "files=@D:\docs\说明.docx" http://localhost:8000/api/documents
 curl.exe http://localhost:8000/api/documents
 ```
 
@@ -112,6 +111,7 @@ cp .env.example .env              # Windows PowerShell: Copy-Item .env.example .
 | `POSTGRES_DB` | 必填 | PostgreSQL 数据库名（如 `rag`） |
 | `MINIO_ROOT_USER` | 必填 | MinIO 账号 |
 | `MINIO_ROOT_PASSWORD` | 必填 | MinIO 密码 |
+| `API_TOKEN` | 必填 | 上传/删除接口的鉴权 Token（请求头 `X-API-Token`） |
 | `ZHIPU_API_KEY` | 按需 | 使用 glm 向量 / 扫描件 OCR 时填写 |
 | `DEEPSEEK_API_KEY` | 按需 | 使用云端对话时填写 |
 
@@ -125,7 +125,8 @@ cp .env.example .env              # Windows PowerShell: Copy-Item .env.example .
 | `LOCAL_CHAT_MODEL` | `qwen3.5:4b` | 本地对话模型 |
 | `EMBEDDING_PROVIDER` | `ollama` | `ollama` 本地 / `glm` 云端 |
 | `EMBEDDING_MODEL` | `bge-m3` | 本地向量模型（1024 维） |
-| `EMBEDDING_DIM` | `1024` | 必须与向量模型输出维度一致 |
+| `EMBEDDING_DIM` | `1024` | 必须与向量模型输出维度一致，启动时会校验 Qdrant 集合维度 |
+| `CORS_ORIGINS` | `http://localhost:5173` | 允许跨域的前端地址，多个用逗号分隔 |
 | `MINIO_BUCKET` | `rag-documents` | 文件桶，后端启动时自动创建 |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `800` / `150` | 切片长度与冗余重叠 |
 
@@ -158,6 +159,8 @@ EMBEDDING_DIM=1024   # 按 glm-embedding 实际维度调整
 - **MinIO 控制台**：MinIO 开源版已归档，当前使用 `bitnamilegacy/minio:latest`，**不带 Web 控制台**（9001 无 UI），用 `mc` 或 S3 API 管理。
 - **Windows 控制台中文乱码**：运行 Python 前设置 `PYTHONIOENCODING=utf-8`，或 `chcp 65001`。
 - **首次问答很慢**：本地模型为 CPU 推理，首次加载需要时间；有 NVIDIA 显卡可给 ollama 服务配置 GPU。
+- **GPU 加速**：默认不申请 GPU，避免无显卡环境启动失败；有 NVIDIA 显卡时取消 `docker-compose.yml` 中 ollama 的 `deploy` 注释（需已安装 nvidia-container-toolkit）。
+- **开发热更新**：后端容器启用 `uvicorn --reload` 并挂载源码目录，改代码自动生效；正式部署时请去掉该参数。
 - **模型没拉下来**：`docker compose logs ollama-init` 查看，或手动执行
   ```bash
   docker compose exec ollama ollama pull qwen3.5:4b
