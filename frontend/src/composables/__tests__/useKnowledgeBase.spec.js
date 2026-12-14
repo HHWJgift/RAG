@@ -1,0 +1,151 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h, nextTick } from 'vue'
+import { mount } from '@vue/test-utils'
+
+// 该 jsdom 环境不提供 localStorage，注入一个内存实现供持久化逻辑使用
+if (typeof globalThis.localStorage === 'undefined') {
+  const memory = new Map()
+  globalThis.localStorage = {
+    getItem: (key) => (memory.has(key) ? memory.get(key) : null),
+    setItem: (key, value) => memory.set(key, String(value)),
+    removeItem: (key) => memory.delete(key),
+    clear: () => memory.clear(),
+  }
+}
+
+// mock API 模块：让 mock 方法立即返回，避免 1.4 秒等待；USE_MOCK 保持 true
+vi.mock('../../api/knowledge', () => ({
+  USE_MOCK: true,
+  api: {
+    getDocuments: vi.fn(),
+    uploadDocument: vi.fn(),
+    deleteDocument: vi.fn(),
+    askQuestion: vi.fn(),
+    checkHealth: vi.fn(),
+  },
+  mock: {
+    getDocuments: vi.fn(async () => [
+      { id: 1, name: '员工手册.pdf', previewText: '手册正文' },
+      { id: 2, name: '项目规范.pdf', previewText: '规范正文' },
+    ]),
+    askQuestion: vi.fn(async () => ({
+      answer: '这是回答',
+      sources: ['员工手册.pdf'],
+    })),
+    nextId: () => 999,
+  },
+  default: {},
+}))
+
+import { createKnowledgeBase } from '../useKnowledgeBase'
+
+// 在组件 setup 中创建仓库（onMounted 需要组件上下文）
+function setupStore() {
+  let store
+  const Wrapper = defineComponent({
+    setup() {
+      store = createKnowledgeBase()
+      return () => h('div')
+    },
+  })
+  const wrapper = mount(Wrapper)
+  return { store, wrapper }
+}
+
+describe('useKnowledgeBase 业务逻辑', () => {
+  beforeEach(() => {
+    localStorage.clear()
+  })
+
+  it('初始无消息，欢迎卡片可显示', () => {
+    const { store } = setupStore()
+    expect(store.messages.value).toEqual([])
+  })
+
+  it('handleSend 追加一条用户消息和一条 AI 回答', async () => {
+    const { store } = setupStore()
+    store.questionText.value = '报销流程？'
+    await store.handleSend()
+    expect(store.messages.value).toHaveLength(2)
+    expect(store.messages.value[0].role).toBe('user')
+    expect(store.messages.value[1].role).toBe('assistant')
+    expect(store.messages.value[1].sources).toEqual(['员工手册.pdf'])
+  })
+
+  it('retrySend 只重发回答，不重复插入用户消息', async () => {
+    const { store } = setupStore()
+    store.questionText.value = '报销流程？'
+    await store.handleSend()
+    expect(store.messages.value.filter((m) => m.role === 'user')).toHaveLength(1)
+
+    await store.retrySend()
+    // 重试后仍只有一条用户消息，但多了一条 AI 回答
+    expect(store.messages.value.filter((m) => m.role === 'user')).toHaveLength(1)
+    expect(store.messages.value.filter((m) => m.role === 'assistant')).toHaveLength(2)
+  })
+
+  it('聊天记录写入 localStorage 并可恢复', async () => {
+    const { store, wrapper } = setupStore()
+    store.questionText.value = '持久化测试'
+    await store.handleSend()
+    await nextTick()
+    const saved = JSON.parse(localStorage.getItem('rag-ui-messages'))
+    expect(saved.some((m) => m.content === '持久化测试')).toBe(true)
+    wrapper.unmount()
+
+    // 重新创建仓库应恢复上次的消息
+    const { store: store2 } = setupStore()
+    expect(store2.messages.value.some((m) => m.content === '持久化测试')).toBe(true)
+  })
+
+  it('formatSources 同时兼容字符串和对象数组', () => {
+    const { store } = setupStore()
+    expect(store.formatSources(['a.pdf', 'b.pdf'])).toBe('a.pdf、b.pdf')
+    expect(store.formatSources([{ name: 'a.pdf' }, { title: 'b.pdf' }])).toBe('a.pdf、b.pdf')
+    expect(store.formatSources('not-array')).toBe('')
+  })
+
+  it('renderMarkdown 转义 HTML 并渲染加粗/列表/引用', () => {
+    const { store } = setupStore()
+    const html = store.renderMarkdown('<script>alert(1)</script>\n**重点**\n- 列表项 [1]')
+    expect(html).not.toContain('<script>')
+    expect(html).toContain('&lt;script&gt;')
+    expect(html).toContain('<strong>重点</strong>')
+    expect(html).toContain('<li>列表项 <sup class="cite">[1]</sup></li>')
+  })
+
+  it('搜索只有点“搜索”才应用，关闭会重置', async () => {
+    const { store } = setupStore()
+    await nextTick() // 等 loadDocuments 完成
+    expect(store.docList.value).toHaveLength(2)
+
+    store.openSearch()
+    store.searchKey.value = '员工'
+    // 未点搜索前，列表未被过滤
+    expect(store.filterDocList.value).toHaveLength(2)
+
+    store.doSearch()
+    expect(store.filterDocList.value).toHaveLength(1)
+
+    store.closeSearch()
+    expect(store.searchKey.value).toBe('')
+    expect(store.filterDocList.value).toHaveLength(2)
+  })
+
+  it('超过长度限制的问题不会被发送', async () => {
+    const { store } = setupStore()
+    store.questionText.value = 'a'.repeat(store.maxQuestionLength + 1)
+    await store.handleSend()
+    expect(store.messages.value).toHaveLength(0)
+  })
+
+  it('上传会校验文件大小，超限文件被跳过', async () => {
+    const { store } = setupStore()
+    await nextTick() // 等初始 loadDocuments 完成，避免其异步结果覆盖上传新增项
+    const bigFile = { name: 'big.pdf', size: 51 * 1024 * 1024 }
+    const smallFile = { name: 'small.pdf', size: 1024 }
+    await store.handleFileSelect({ target: { files: [bigFile, smallFile], value: 'x' } })
+    expect(store.docList.value.some((d) => d.name === 'big.pdf')).toBe(false)
+    expect(store.docList.value.some((d) => d.name === 'small.pdf')).toBe(true)
+  })
+})
