@@ -13,7 +13,16 @@ rag-project/
 ├─ docker-compose.yml   # 全套服务编排
 ├─ Dockerfile           # Python 3.12 后端镜像
 ├─ requirements.txt     # 后端依赖
-├─ main.py              # FastAPI 后端（上传/解析/切片/向量化/检索/问答）
+├─ init.sql             # PostgreSQL 首次初始化脚本（departments/users/sessions + 测试账号）
+├─ main.py              # 兼容入口（仅 `from app.main import app`，保持 uvicorn main:app）
+├─ app/                 # 后端应用包（按层拆分）
+│  ├─ main.py           # FastAPI 实例、CORS、lifespan、/、/health、登录/登出/me 路由
+│  ├─ config.py         # 环境变量与常量配置
+│  ├─ db.py             # PostgreSQL 连接、初始化、文档部门查询
+│  ├─ security.py       # bcrypt 密码校验、Cookie session 鉴权
+│  ├─ schemas.py        # Pydantic 请求模型
+│  ├─ routers/          # 路由层：documents.py / chat.py
+│  └─ services/         # 服务层：embedding / parsing / llm / storage / vector_store
 ├─ README.md            # 本文件
 ├─ .env.example         # 配置模板（复制为 .env 后修改）
 ├─ local_data/          # 数据持久化目录（postgres/qdrant/minio/ollama，首次启动自动创建）
@@ -39,7 +48,8 @@ docker compose --profile local-llm up -d --build
 
 1. 拉取 Qdrant / PostgreSQL / MinIO / Ollama 公共镜像；
 2. 按 `Dockerfile` 构建 Python 3.12 后端 `rag-app`；
-3. `ollama-init` 自动拉取 `qwen3.5:4b`（约 3.3GB）和 `bge-m3`（约 1.2GB）。
+3. `ollama-init` 自动拉取 `qwen3.5:4b`（约 3.3GB）和 `bge-m3`（约 1.2GB）；
+4. PostgreSQL **首次初始化**时自动执行 `init.sql`，创建 `departments` / `users` / `sessions` 三张表并写入测试账号。
 
 > 首次运行前请先按下方[「环境变量配置」](#环境变量配置首次运行必读)创建 `.env`，否则 compose 会因缺少必填变量而报错。
 
@@ -72,18 +82,26 @@ docker compose down -v            # 删除容器（数据在 ./local_data，不�
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
+| POST | `/api/login` | 登录：JSON `{username, password}`，成功后通过 Set-Cookie 下发 HttpOnly、SameSite=Lax 的 `session_id` |
+| POST | `/api/logout` | 退出登录：删除会话记录并清除 Cookie |
+| GET | `/api/me` | 当前登录用户信息（`id` / `username` / `department_id`） |
 | GET | `/health` | 健康检查（Qdrant / PostgreSQL / Ollama / MinIO） |
-| POST | `/api/documents` | 上传文档（form-data: `files`，支持多文件），需请求头 `X-API-Token`；仅支持 `.pdf` / `.docx` / `.txt` / `.md` |
-| GET | `/api/documents` | 文档列表（由 PostgreSQL 提供） |
-| GET | `/api/documents/{id}` | 用户预览：直接返回原文件流（原格式 + 正确 Content-Type，inline 预览；`?download=1` 下载），不做任何文本转换 |
-| DELETE | `/api/documents/{id}` | 删除文档（需请求头 `X-API-Token`；MinIO 文件 + Qdrant 向量 + PostgreSQL 记录） |
-| POST | `/api/chat` | RAG 问答（纯文本答案 + 引用片段，问题上限 500 字，问答记录写入 PostgreSQL） |
+| POST | `/api/documents` | 上传文档（**需登录**；form-data: `files`，支持多文件）；仅支持 `.pdf` / `.docx` / `.txt` / `.md`；记录上传人与所属部门 |
+| GET | `/api/documents` | 文档列表（**需登录**；仅返回当前用户所在部门的文档） |
+| GET | `/api/documents/{id}` | 用户预览：直接返回原文件流（**需登录**；仅限本部门；`?download=1` 下载），不做任何文本转换 |
+| DELETE | `/api/documents/{id}` | 删除文档（**需登录**；仅限本部门，跨部门返回 403；MinIO 文件 + Qdrant 向量 + PostgreSQL 记录） |
+| POST | `/api/chat` | RAG 问答（**需登录**；仅召回本部门文档；纯文本答案 + 引用片段，问题上限 500 字，记录写入 PostgreSQL） |
 
 上传与问答示例（Windows 下中文请用 UTF-8 文件，避免 GBK 乱码）：
 
 ```powershell
-curl.exe -H "X-API-Token: 你的API_TOKEN" -F "files=@D:\docs\产品手册.pdf" -F "files=@D:\docs\说明.docx" http://localhost:8000/api/documents
-curl.exe http://localhost:8000/api/documents
+# 0) login.json（UTF-8 编码）：{"username": "A_user", "password": "123456"}
+# 1) 登录并保存 Cookie（测试账号见下方「认证与权限」）
+curl.exe -c cookies.txt -H "Content-Type: application/json" --data-binary "@login.json" http://localhost:8000/api/login
+# 2) 上传（携带 Cookie）
+curl.exe -b cookies.txt -F "files=@D:\docs\产品手册.pdf" -F "files=@D:\docs\说明.docx" http://localhost:8000/api/documents
+# 3) 文档列表
+curl.exe -b cookies.txt http://localhost:8000/api/documents
 ```
 
 ```json
@@ -92,8 +110,25 @@ curl.exe http://localhost:8000/api/documents
 ```
 
 ```powershell
-curl.exe -H "Content-Type: application/json" --data-binary "@question.json" http://localhost:8000/api/chat
+curl.exe -b cookies.txt -H "Content-Type: application/json" --data-binary "@question.json" http://localhost:8000/api/chat
 ```
+
+## 认证与权限
+
+- **登录态**：登录成功后由 `POST /api/login` 下发 Cookie `session_id`（HttpOnly、SameSite=Lax，默认有效期 7 天）；所有业务接口（上传、列表、预览、删除、问答）都必须携带该 Cookie，未登录或会话过期返回 **401**。原 `X-API-Token` 方案已废弃。
+- **跨域**：前端需以 `credentials: 'include'` 发起请求；后端 CORS 已允许 credentials，`CORS_ORIGINS` 必须明确填写前端地址（默认 `http://localhost:5173`，不能用 `*`）。
+- **部门隔离**：上传文档时记录 `owner_id`、`department_id`，并写入 Qdrant payload 的 `department_id`；列表/预览/删除只允许操作本部门文档（跨部门返回 403）；问答检索强制附加 `department_id == 当前用户部门` 的过滤条件。
+- **初始化测试账号**：由根目录 `init.sql` 在 PostgreSQL **首次初始化**时写入（挂载到容器 `/docker-entrypoint-initdb.d/init.sql`），应用启动时不再创建这三张表：
+
+| 账号 | 密码 | 部门 |
+|---|---|---|
+| `A_user` | `123456` | A部门 |
+| `B_user` | `123456` | B部门 |
+
+> 如果已有 `./local_data/postgres` 数据目录，`init.sql` 不会自动执行；需删除该目录后重启，或手动执行：
+> `docker compose exec -T postgres psql -U root -d rag -f /docker-entrypoint-initdb.d/init.sql`
+>
+> 生产环境请务必删除或修改这些测试账号。
 
 ## 配置（.env）
 
@@ -111,7 +146,6 @@ cp .env.example .env              # Windows PowerShell: Copy-Item .env.example .
 | `POSTGRES_DB` | 必填 | PostgreSQL 数据库名（如 `rag`） |
 | `MINIO_ROOT_USER` | 必填 | MinIO 账号 |
 | `MINIO_ROOT_PASSWORD` | 必填 | MinIO 密码 |
-| `API_TOKEN` | 必填 | 上传/删除接口的鉴权 Token（请求头 `X-API-Token`） |
 | `ZHIPU_API_KEY` | 按需 | 使用 glm 向量 / 扫描件 OCR 时填写 |
 | `DEEPSEEK_API_KEY` | 按需 | 使用云端对话时填写 |
 
@@ -126,7 +160,8 @@ cp .env.example .env              # Windows PowerShell: Copy-Item .env.example .
 | `EMBEDDING_PROVIDER` | `ollama` | `ollama` 本地 / `glm` 云端 |
 | `EMBEDDING_MODEL` | `bge-m3` | 本地向量模型（1024 维） |
 | `EMBEDDING_DIM` | `1024` | 必须与向量模型输出维度一致，启动时会校验 Qdrant 集合维度 |
-| `CORS_ORIGINS` | `http://localhost:5173` | 允许跨域的前端地址，多个用逗号分隔 |
+| `CORS_ORIGINS` | `http://localhost:5173` | 允许跨域（带 Cookie）的前端地址，多个用逗号分隔 |
+| `SESSION_TTL_DAYS` | `7` | 登录会话有效天数 |
 | `MINIO_BUCKET` | `rag-documents` | 文件桶，后端启动时自动创建 |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `800` / `150` | 切片长度与冗余重叠 |
 
@@ -155,7 +190,12 @@ EMBEDDING_DIM=1024   # 按 glm-embedding 实际维度调整
 ## 常见问题
 
 - **PostgreSQL 端口**：关系库为 PostgreSQL 16，对外使用 **5432**；容器内互连用 `postgres:5432`。
-- **数据持久化**：所有服务数据通过本地目录挂载到 `./local_data/`（`postgres/`、`qdrant/`、`minio/`、`ollama/`），`docker compose down` 不会删除；要彻底清空请手动删除该目录。
+- **数据持久化与重置**：所有服务数据通过本地目录挂载到 `./local_data/`（`postgres/`、`qdrant/`、`minio/`、`ollama/`），`docker compose down` 不会删除。注意 `init.sql` 只在 `local_data/postgres` 为空（首次初始化）时执行；要彻底清空所有文档/向量/文件并重新触发初始化：
+  ```powershell
+  docker compose down
+  Remove-Item -Recurse -Force .\local_data\postgres, .\local_data\qdrant, .\local_data\minio
+  docker compose up -d --build
+  ```
 - **MinIO 控制台**：MinIO 开源版已归档，当前使用 `bitnamilegacy/minio:latest`，**不带 Web 控制台**（9001 无 UI），用 `mc` 或 S3 API 管理。
 - **Windows 控制台中文乱码**：运行 Python 前设置 `PYTHONIOENCODING=utf-8`，或 `chcp 65001`。
 - **首次问答很慢**：本地模型为 CPU 推理，首次加载需要时间；有 NVIDIA 显卡可给 ollama 服务配置 GPU。
@@ -172,7 +212,8 @@ EMBEDDING_DIM=1024   # 按 glm-embedding 实际维度调整
 
 ## 技术选型（11.24 会议）
 
-- 后端：Python 3.12 + FastAPI
+- 后端：Python 3.12 + FastAPI（`app/` 按 config / db / security / schemas / services / routers 分层）
+- 认证：bcrypt 密码哈希 + PostgreSQL `sessions` 表 + HttpOnly Cookie `session_id`
 - 文档解析：markitdown（PDF / Word / PPT，扫描件走智谱 OCR 降级）
 - 向量库：Qdrant
 - 本地模型：qwen3.5:4b + bge-m3；云端：deepseek-4.1-flash + glm-embedding，可切换

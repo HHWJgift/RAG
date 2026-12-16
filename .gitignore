@@ -30,3 +30,8 @@ docker_images/*.tar.gz
 *.tar.gz
 *.tgz
 *.log
+
+# 本地测试临时文件（登录 Cookie / 请求体）
+cookies.txt
+login.json
+question.json
