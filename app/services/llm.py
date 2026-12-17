@@ -37,3 +37,10 @@ def call_chat(messages: list[dict]) -> str:
         )
         resp.raise_for_status()
         return resp.json().get("message", {}).get("content", "")
+
+
+def current_model_name() -> str:
+    """当前生效的对话模型名（用于问答审计）。"""
+    if CHAT_PROVIDER.lower() == "deepseek":
+        return DEEPSEEK_CHAT_MODEL
+    return LOCAL_CHAT_MODEL

@@ -18,11 +18,11 @@ rag-project/
 ├─ app/                 # 后端应用包（按层拆分）
 │  ├─ main.py           # FastAPI 实例、CORS、lifespan、/、/health、登录/登出/me 路由
 │  ├─ config.py         # 环境变量与常量配置
-│  ├─ db.py             # PostgreSQL 连接、初始化、文档部门查询
+│  ├─ db.py             # PostgreSQL 连接、初始化、文档部门查询、审计表
 │  ├─ security.py       # bcrypt 密码校验、Cookie session 鉴权
 │  ├─ schemas.py        # Pydantic 请求模型
-│  ├─ routers/          # 路由层：documents.py / chat.py
-│  └─ services/         # 服务层：embedding / parsing / llm / storage / vector_store
+│  ├─ routers/          # 路由层：documents.py / chat.py / audit.py（管理员审计）
+│  └─ services/         # 服务层：embedding / parsing / llm / storage / vector_store / versioning / audit
 ├─ README.md            # 本文件
 ├─ .env.example         # 配置模板（复制为 .env 后修改）
 ├─ local_data/          # 数据持久化目录（postgres/qdrant/minio/ollama，首次启动自动创建）
@@ -86,11 +86,14 @@ docker compose down -v            # 删除容器（数据在 ./local_data，不�
 | POST | `/api/logout` | 退出登录：删除会话记录并清除 Cookie |
 | GET | `/api/me` | 当前登录用户信息（`id` / `username` / `department_id`） |
 | GET | `/health` | 健康检查（Qdrant / PostgreSQL / Ollama / MinIO） |
-| POST | `/api/documents` | 上传文档（**需登录**；form-data: `files`，支持多文件）；仅支持 `.pdf` / `.docx` / `.txt` / `.md`；记录上传人与所属部门 |
-| GET | `/api/documents` | 文档列表（**需登录**；仅返回当前用户所在部门的文档） |
+| POST | `/api/documents` | 上传文档（**需登录**；form-data: `files`，支持多文件）；仅支持 `.pdf` / `.docx` / `.txt` / `.md`；自动版本管理；返回含 `version` / `is_current` / `superseded_doc_id` |
+| GET | `/api/documents` | 文档列表（**需登录**；仅返回本部门文档；默认只返回当前版本，`?show_all=true` 查看全部版本） |
 | GET | `/api/documents/{id}` | 用户预览：直接返回原文件流（**需登录**；仅限本部门；`?download=1` 下载），不做任何文本转换 |
 | DELETE | `/api/documents/{id}` | 删除文档（**需登录**；仅限本部门，跨部门返回 403；MinIO 文件 + Qdrant 向量 + PostgreSQL 记录） |
-| POST | `/api/chat` | RAG 问答（**需登录**；仅召回本部门文档；纯文本答案 + 引用片段，问题上限 500 字，记录写入 PostgreSQL） |
+| POST | `/api/chat` | RAG 问答（**需登录**；仅召回本部门当前版本文档；纯文本答案 + 引用片段，问题上限 500 字；写入 chat_history 与 audit_logs） |
+| GET | `/api/admin/audits` | 审计列表（**仅 admin**；筛选 `username` / `department_id` / `is_refusal` / `start_time` / `end_time`，分页 `page` / `page_size`） |
+| GET | `/api/admin/audits/{id}` | 审计详情（**仅 admin**；含 `recalled_chunks` / `filter_condition` / `citations`） |
+| GET | `/api/admin/audits/export` | 按相同筛选条件导出 CSV（**仅 admin**，`text/csv`） |
 
 上传与问答示例（Windows 下中文请用 UTF-8 文件，避免 GBK 乱码）：
 
@@ -120,15 +123,57 @@ curl.exe -b cookies.txt -H "Content-Type: application/json" --data-binary "@ques
 - **部门隔离**：上传文档时记录 `owner_id`、`department_id`，并写入 Qdrant payload 的 `department_id`；列表/预览/删除只允许操作本部门文档（跨部门返回 403）；问答检索强制附加 `department_id == 当前用户部门` 的过滤条件。
 - **初始化测试账号**：由根目录 `init.sql` 在 PostgreSQL **首次初始化**时写入（挂载到容器 `/docker-entrypoint-initdb.d/init.sql`），应用启动时不再创建这三张表：
 
-| 账号 | 密码 | 部门 |
-|---|---|---|
-| `A_user` | `123456` | A部门 |
-| `B_user` | `123456` | B部门 |
+| 账号 | 密码 | 部门 | 角色 |
+|---|---|---|---|
+| `A_user` | `123456` | A部门 | `admin`（可访问 `/api/admin/audits*`） |
+| `B_user` | `123456` | B部门 | `user` |
 
 > 如果已有 `./local_data/postgres` 数据目录，`init.sql` 不会自动执行；需删除该目录后重启，或手动执行：
 > `docker compose exec -T postgres psql -U root -d rag -f /docker-entrypoint-initdb.d/init.sql`
 >
 > 生产环境请务必删除或修改这些测试账号。
+
+## 文档版本管理
+
+- 上传时按 `department_id + filename` 查找当前版本（`is_current = TRUE`），并用文件内容的 sha256（`checksum`）判重：
+  - 无当前文档：新建 `version = 1`；
+  - `checksum` 相同：不升版，直接返回已有文档信息（`message: 文件内容未变化，未创建新版本`）；
+  - `checksum` 不同：旧版本标记 `is_current = FALSE`、`superseded_by = 新文档 ID`，并删除旧版本在 Qdrant 中的全部向量；新版本 `version = 旧版本 + 1`。
+- `documents` 表新增字段：`version`、`checksum`、`is_current`、`superseded_by`（启动时自动 `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`，兼容已有表）。
+- Qdrant 每个切片的 payload 增加：`version`、`is_current`、`chapter`（暂为空字符串）、`page`（暂为 0）。
+- 上传接口返回新增字段：`version`、`is_current`、`superseded_doc_id`（原有 `filename` / `status` / `document_id` / `chunks` 保留）。
+- 问答检索强制过滤 `department_id` 且 `is_current = true`，只召回当前版本向量。
+- 文档列表默认只返回当前版本，`GET /api/documents?show_all=true` 可查看全部历史版本。
+- 删除仍按 `document_id` 删除该文档（Qdrant 向量 + MinIO 文件 + PostgreSQL 记录），不自动恢复旧版本。
+
+## 问答审计
+
+- 每次 `POST /api/chat`（包括未召回任何内容的拒答）都会写入 PostgreSQL `audit_logs` 表：提问用户、问题、答案、召回片段 `recalled_chunks`、过滤条件 `filter_condition`、引用 `citations`、是否拒答 `is_refusal`、耗时 `latency_ms`、模型名 `model_name`、配置版本 `config_version`。
+- 审计写入失败只打印日志，不影响问答接口返回。
+- 审计接口全部要求已登录且 `role = admin`，否则返回 **403**；非管理员返回 `403 需要管理员权限`。
+
+## 验收步骤
+
+1. 重建启动：`docker compose up -d --build`（启动时自动迁移表结构，并把 `A_user` 角色置为 `admin`）。
+2. 验证迁移：
+   ```bash
+   docker compose exec postgres psql -U root -d rag -c "\d documents"
+   docker compose exec postgres psql -U root -d rag -c "\dt"
+   ```
+   `documents` 应含 `version / checksum / is_current / superseded_by`；表列表应含 `audit_logs`。
+3. 以管理员登录并保存 Cookie：
+   ```powershell
+   curl.exe -c a.txt -H "Content-Type: application/json" --data-binary "@login.json" http://localhost:8000/api/login
+   ```
+4. 上传 `说明.txt`（内容 A）→ 返回 `version: 1, is_current: true, superseded_doc_id: null`。
+5. 再次上传同一文件 → 返回相同 `document_id`、`version: 1`，并提示“文件内容未变化，未创建新版本”。
+6. 修改 `说明.txt` 内容后上传 → 返回 `version: 2, superseded_doc_id: <旧ID>`；`GET /api/documents` 只显示 v2，`?show_all=true` 显示 v1 + v2；数据库中旧版 `is_current=false`、`superseded_by=<新ID>`。
+7. 提问验证只召回当前版本；检查审计：
+   ```bash
+   docker compose exec postgres psql -U root -d rag -c "SELECT id, username, question, is_refusal, latency_ms, model_name, config_version FROM audit_logs ORDER BY id DESC LIMIT 5;"
+   ```
+   提问一个知识库中没有的问题，应生成 `is_refusal = true` 的记录。
+8. 管理员访问 `GET /api/admin/audits?page=1&page_size=10`、`/api/admin/audits/{id}`、`/api/admin/audits/export` 均成功；用 `B_user`（user）访问同样接口应返回 403。
 
 ## 配置（.env）
 
@@ -214,6 +259,8 @@ EMBEDDING_DIM=1024   # 按 glm-embedding 实际维度调整
 
 - 后端：Python 3.12 + FastAPI（`app/` 按 config / db / security / schemas / services / routers 分层）
 - 认证：bcrypt 密码哈希 + PostgreSQL `sessions` 表 + HttpOnly Cookie `session_id`
+- 版本管理：sha256 内容校验和 + `documents.is_current` + Qdrant 向量版本过滤
+- 问答审计：PostgreSQL `audit_logs`（JSONB 存储召回片段/过滤条件/引用）+ 管理员查询/导出
 - 文档解析：markitdown（PDF / Word / PPT，扫描件走智谱 OCR 降级）
 - 向量库：Qdrant
 - 本地模型：qwen3.5:4b + bge-m3；云端：deepseek-4.1-flash + glm-embedding，可切换

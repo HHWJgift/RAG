@@ -25,6 +25,11 @@ from app.services.embedding import embed_texts
 from app.services.parsing import chunk_text, parse_document
 from app.services.storage import minio_client
 from app.services.vector_store import qdrant
+from app.services.versioning import (
+    calc_checksum,
+    handle_versioning,
+    restore_superseded_document,
+)
 
 router = APIRouter()
 
@@ -43,6 +48,7 @@ def upload_document(
 
     for file in files:
         filename = os.path.basename(file.filename or "unnamed")
+        superseded_doc_id = None
         try:
             ext = os.path.splitext(filename)[1].lower()
             if ext not in ALLOWED_UPLOAD_EXTS:
@@ -56,6 +62,25 @@ def upload_document(
                 raise ValueError(f"文件超过 {MAX_UPLOAD_MB}MB 限制")
 
             doc_id = str(uuid.uuid4())
+            checksum = calc_checksum(data)
+            version_info = handle_versioning(doc_id, filename, department_id, checksum)
+            superseded_doc_id = version_info["superseded_doc_id"]
+
+            if version_info["duplicate"]:
+                existing = version_info["existing"] or {}
+                results.append({
+                    "filename": filename,
+                    "status": "success",
+                    "document_id": existing.get("id"),
+                    "chunks": existing.get("chunk_count"),
+                    "size": existing.get("size"),
+                    "version": existing.get("version", 1),
+                    "is_current": True,
+                    "superseded_doc_id": None,
+                    "message": "文件内容未变化，未创建新版本",
+                })
+                continue
+
             object_name = f"{doc_id}/{filename}"
             content_type = file.content_type or mimetypes.guess_type(filename)[0] or "application/octet-stream"
 
@@ -87,6 +112,10 @@ def upload_document(
                             "document_id": doc_id,
                             "filename": filename,
                             "department_id": department_id,
+                            "version": version_info["version"],
+                            "is_current": True,
+                            "chapter": "",
+                            "page": 0,
                             "chunk_index": index,
                             "text": chunk,
                             "object_name": object_name,
@@ -109,9 +138,11 @@ def upload_document(
                     with conn.cursor() as cursor:
                         cursor.execute(
                             "INSERT INTO documents "
-                            "(id, filename, size, chunk_count, owner_id, department_id, created_at) "
-                            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                            "(id, filename, size, chunk_count, owner_id, department_id, "
+                            "version, checksum, is_current, superseded_by, created_at) "
+                            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                             (doc_id, filename, len(data), len(chunks), owner_id, department_id,
+                             version_info["version"], checksum, True, None,
                              datetime.datetime.now(datetime.timezone.utc)),
                         )
                     conn.commit()
@@ -142,8 +173,17 @@ def upload_document(
                 "status": "success",
                 "document_id": doc_id,
                 "chunks": len(chunks),
+                "size": len(data),
+                "version": version_info["version"],
+                "is_current": True,
+                "superseded_doc_id": superseded_doc_id,
             })
         except Exception as exc:
+            if superseded_doc_id:
+                try:
+                    restore_superseded_document(superseded_doc_id)
+                except Exception as restore_exc:
+                    print(f"恢复旧版本为当前版本失败: {restore_exc}")
             results.append({
                 "filename": filename,
                 "status": "error",
@@ -154,19 +194,25 @@ def upload_document(
 
 
 @router.get("/api/documents")
-def list_documents(current_user: dict = Depends(get_current_user)):
+def list_documents(
+    show_all: bool = False,
+    current_user: dict = Depends(get_current_user),
+):
     department_id = current_user["department_id"]
     if department_id is None:
         raise HTTPException(status_code=403, detail="当前用户未分配部门，无法查看文档列表")
 
+    sql = (
+        "SELECT id as document_id, filename, size, chunk_count, version, is_current, created_at "
+        "FROM documents WHERE department_id = %s"
+    )
+    if not show_all:
+        sql += " AND is_current = TRUE"
+
     conn = _db_connection()
     try:
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cursor:
-            cursor.execute(
-                "SELECT id as document_id, filename, size, chunk_count, created_at "
-                "FROM documents WHERE department_id = %s",
-                (department_id,),
-            )
+            cursor.execute(sql, (department_id,))
             rows = cursor.fetchall()
     finally:
         conn.close()

@@ -1,22 +1,73 @@
-"""问答路由。"""
+"""问答路由（含部门/当前版本过滤与问答审计）。"""
 import datetime
+import time
 
 from fastapi import APIRouter, Depends, HTTPException
 from qdrant_client.http import models as qm
 
-from app.config import QDRANT_COLLECTION
+from app.config import CONFIG_VERSION, QDRANT_COLLECTION
 from app.db import _db_connection
 from app.schemas import ChatRequest
 from app.security import get_current_user
+from app.services.audit import write_audit_log
 from app.services.embedding import embed_texts
-from app.services.llm import call_chat
+from app.services.llm import call_chat, current_model_name
 from app.services.vector_store import qdrant
 
 router = APIRouter()
 
+REFUSAL_HINTS = (
+    "暂未检索到相关内容",
+    "未检索到相关内容",
+    "不知道",
+    "无法回答",
+    "无法确定",
+    "资料不足",
+    "未找到相关",
+    "没有找到相关",
+    "无法从参考资料",
+)
+
+
+def _is_refusal_answer(answer: str) -> bool:
+    return any(hint in (answer or "") for hint in REFUSAL_HINTS)
+
+
+def _safe_write_audit(
+    *,
+    current_user: dict,
+    department_id: int,
+    question: str,
+    answer: str,
+    recalled_chunks: list,
+    filter_condition: dict,
+    citations: list,
+    is_refusal: bool,
+    started_at: float,
+) -> None:
+    latency_ms = int((time.perf_counter() - started_at) * 1000)
+    try:
+        write_audit_log(
+            user_id=current_user["id"],
+            username=current_user["username"],
+            department_id=department_id,
+            question=question,
+            answer=answer,
+            recalled_chunks=recalled_chunks,
+            filter_condition=filter_condition,
+            citations=citations,
+            is_refusal=is_refusal,
+            latency_ms=latency_ms,
+            model_name=current_model_name(),
+            config_version=CONFIG_VERSION,
+        )
+    except Exception as exc:
+        print(f"写入审计日志失败: {exc}")
+
 
 @router.post("/api/chat")
 def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
+    started_at = time.perf_counter()
     department_id = current_user["department_id"]
     if department_id is None:
         raise HTTPException(status_code=403, detail="当前用户未分配部门，无法问答")
@@ -38,6 +89,13 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
             detail="向量服务未返回结果，请检查嵌入模型（Ollama / GLM）是否可用后重试",
         )
 
+    top_k = max(1, min(request.top_k, 20))
+    filter_condition = {
+        "department_id": department_id,
+        "is_current": True,
+        "top_k": top_k,
+    }
+
     try:
         result = qdrant.query_points(
             collection_name=QDRANT_COLLECTION,
@@ -47,10 +105,14 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
                     qm.FieldCondition(
                         key="department_id",
                         match=qm.MatchValue(value=department_id),
-                    )
+                    ),
+                    qm.FieldCondition(
+                        key="is_current",
+                        match=qm.MatchValue(value=True),
+                    ),
                 ]
             ),
-            limit=max(1, min(request.top_k, 20)),
+            limit=top_k,
             with_payload=True,
         )
         hits = result.points
@@ -58,10 +120,23 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=500, detail=f"检索失败: {exc}")
 
     if not hits:
-        return {"answer": "知识库中暂未检索到相关内容，请先上传文档。", "sources": []}
+        refusal_answer = "知识库中暂未检索到相关内容，请先上传文档。"
+        _safe_write_audit(
+            current_user=current_user,
+            department_id=department_id,
+            question=question,
+            answer=refusal_answer,
+            recalled_chunks=[],
+            filter_condition=filter_condition,
+            citations=[],
+            is_refusal=True,
+            started_at=started_at,
+        )
+        return {"answer": refusal_answer, "sources": []}
 
     blocks = []
     sources = []
+    recalled_chunks = []
     for index, hit in enumerate(hits, start=1):
         payload = hit.payload or {}
         text = payload.get("text", "")
@@ -73,6 +148,17 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
             {
                 "document_id": payload.get("document_id"),
                 "filename": payload.get("filename"),
+                "chunk_index": payload.get("chunk_index"),
+                "score": hit.score,
+                "text": text,
+            }
+        )
+        recalled_chunks.append(
+            {
+                "document_id": payload.get("document_id"),
+                "filename": payload.get("filename"),
+                "version": payload.get("version"),
+                "is_current": payload.get("is_current"),
                 "chunk_index": payload.get("chunk_index"),
                 "score": hit.score,
                 "text": text,
@@ -118,5 +204,17 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
         print("已保存问答记录")
     except Exception as exc:
         print(f"保存问答记录失败: {exc}")
+
+    _safe_write_audit(
+        current_user=current_user,
+        department_id=department_id,
+        question=question,
+        answer=answer,
+        recalled_chunks=recalled_chunks,
+        filter_condition=filter_condition,
+        citations=sources,
+        is_refusal=_is_refusal_answer(answer),
+        started_at=started_at,
+    )
 
     return {"answer": answer, "sources": sources}

@@ -19,6 +19,7 @@ from app.config import (
     SESSION_TTL_DAYS,
 )
 from app.db import _db_connection, init_postgres
+from app.routers.audit import router as audit_router
 from app.routers.chat import router as chat_router
 from app.routers.documents import router as documents_router
 from app.schemas import LoginRequest
@@ -171,3 +172,4 @@ def me(current_user: dict = Depends(get_current_user)):
 
 app.include_router(documents_router)
 app.include_router(chat_router)
+app.include_router(audit_router)
