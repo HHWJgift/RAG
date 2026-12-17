@@ -92,7 +92,8 @@
 
     <div class="sidebar-bottom">
       <button class="upload-btn" @click="triggerUpload">
-        <span>＋</span> 上传文件
+        <span class="upload-icon">＋</span>
+        <span>上传文件</span>
       </button>
       <input
         ref="fileInput"
@@ -102,13 +103,45 @@
         accept=".pdf,.txt,.md,.docx,.pptx"
         @change="handleFileSelect($event)"
       />
-      <span class="tip">PDF / TXT / MD / DOCX / PPTX，单文件 ≤50MB</span>
+      <span class="tip">支持 PDF / TXT / MD / DOCX / PPTX · ≤50MB</span>
+    </div>
+
+    <div class="sidebar-user">
+      <span
+        class="user-avatar"
+        role="button"
+        tabindex="0"
+        :aria-label="`用户菜单：${user?.username || ''}`"
+        title="用户菜单"
+        @click="openUserMenu"
+        @keydown.enter="openUserMenu"
+        @keydown.space.prevent="openUserMenu"
+      >{{ user?.username?.slice(0, 1).toUpperCase() || '👤' }}</span>
+      <div class="user-meta">
+        <div class="user-name">{{ user?.username || '未登录' }}</div>
+        <div class="user-dept">{{ user?.department || '—' }}</div>
+      </div>
+      <span class="user-arrow">▾</span>
+
+      <template v-if="userMenuVisible">
+        <div class="dropdown-backdrop" @click="closeUserMenu"></div>
+        <div class="user-dropdown" role="menu">
+          <div class="dropdown-item" role="menuitem" tabindex="0" @click="onUserMenuAction('个人中心')" @keydown.enter="onUserMenuAction('个人中心')">👤 个人中心</div>
+          <div class="dropdown-item" role="menuitem" tabindex="0" @click="onUserMenuAction('设置')" @keydown.enter="onUserMenuAction('设置')">⚙️ 设置</div>
+          <div class="dropdown-item danger" role="menuitem" tabindex="0" @click="handleLogout" @keydown.enter="handleLogout">🚪 退出登录</div>
+        </div>
+      </template>
     </div>
   </aside>
 </template>
 
 <script setup>
+import { useRouter } from 'vue-router'
 import { useKnowledge } from '../composables/useKnowledgeBase'
+import { useAuth } from '../composables/useAuth'
+
+const router = useRouter()
+const { logout, user } = useAuth()
 
 // 侧边栏用到的状态和文件输入框引用都来自共享仓库
 const {
@@ -124,8 +157,18 @@ const {
   handleDownload,
   confirmDelete,
   triggerUpload,
-  handleFileSelect
+  handleFileSelect,
+  userMenuVisible,
+  openUserMenu,
+  closeUserMenu,
+  onUserMenuAction
 } = useKnowledge()
+
+async function handleLogout() {
+  closeUserMenu()
+  await logout()
+  router.push('/login')
+}
 </script>
 
 <style scoped>
@@ -323,32 +366,126 @@ const {
   font-size: 13px;
   padding: 0;
 }
+.sidebar-user {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 12px;
+  margin-top: 14px;
+  border: 1px solid #e8edf5;
+  border-radius: 14px;
+  background: #ffffff;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.04);
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+.sidebar-user:hover {
+  border-color: #c7d2fe;
+  box-shadow: 0 8px 20px rgba(79, 70, 229, 0.1);
+}
+.user-avatar {
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #4f46e5, #3b82f6);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(79, 70, 229, 0.28);
+}
+.user-meta {
+  min-width: 0;
+  flex: 1;
+}
+.user-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: #0f172a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.user-dept {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #64748b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.user-arrow {
+  font-size: 12px;
+  color: #94a3b8;
+}
+.user-dropdown {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  right: 0;
+  background: #ffffff;
+  border-radius: 14px;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
+  overflow: hidden;
+  z-index: 200;
+}
+.dropdown-item {
+  padding: 11px 16px;
+  font-size: 14px;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+.dropdown-item:hover {
+  background: #f1f5f9;
+}
+.dropdown-item.danger {
+  color: #dc2626;
+}
+.dropdown-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 150;
+}
+
 .sidebar-bottom {
   margin-top: 12px;
-  padding-top: 14px;
-  border-top: 1px solid #eef1f6;
 }
 .upload-btn {
   width: 100%;
-  background: #fff;
-  color: #2563eb;
-  border: 1.5px dashed #93c5fd;
-  padding: 10px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: none;
   border-radius: 12px;
-  cursor: pointer;
+  background: linear-gradient(90deg, #4f46e5, #3b82f6);
+  color: #ffffff;
   font-size: 14px;
-  transition: all 0.2s;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 8px 18px rgba(79, 70, 229, 0.22);
+  transition: transform 0.2s, box-shadow 0.2s;
 }
 .upload-btn:hover {
-  background: #eff6ff;
-  border-color: #2563eb;
+  transform: translateY(-1px);
+  box-shadow: 0 12px 24px rgba(79, 70, 229, 0.28);
+}
+.upload-icon {
+  font-size: 19px;
+  line-height: 1;
 }
 .tip {
   display: block;
   text-align: center;
-  font-size: 12px;
+  font-size: 11px;
   color: #94a3b8;
-  margin-top: 6px;
+  margin-top: 8px;
+  line-height: 1.5;
 }
 
 /* ===== 响应式 ===== */
@@ -364,9 +501,15 @@ const {
   .doc-list-title,
   .doc-name-text,
   .doc-op,
+  .user-meta,
+  .user-arrow,
   .tip,
   .upload-btn {
     display: none;
+  }
+  .sidebar-user {
+    padding: 6px;
+    justify-content: center;
   }
   .nav-item {
     padding: 12px;

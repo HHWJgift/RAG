@@ -23,27 +23,16 @@
           @keydown.space.prevent="openSearch"
         >🔎</span>
         <span
-          class="avatar"
+          class="icon-btn"
           role="button"
           tabindex="0"
-          aria-label="个人中心"
-          title="个人中心"
-          @click="openUserMenu"
-          @keydown.enter="openUserMenu"
-          @keydown.space.prevent="openUserMenu"
-        >👤</span>
+          aria-label="清空聊天记录"
+          title="清空聊天记录"
+          @click="clearMessages"
+          @keydown.enter="clearMessages"
+          @keydown.space.prevent="clearMessages"
+        >🧹</span>
       </div>
-
-      <!-- 用户下拉菜单 -->
-      <template v-if="userMenuVisible">
-        <div class="dropdown-backdrop" @click="closeUserMenu"></div>
-        <div class="user-dropdown" role="menu">
-          <div class="dropdown-item" role="menuitem" tabindex="0" @click="onUserMenuAction('个人中心')" @keydown.enter="onUserMenuAction('个人中心')">👤 个人中心</div>
-          <div class="dropdown-item" role="menuitem" tabindex="0" @click="onUserMenuAction('设置')" @keydown.enter="onUserMenuAction('设置')">⚙️ 设置</div>
-          <div class="dropdown-item" role="menuitem" tabindex="0" @click="handleClearChat" @keydown.enter="handleClearChat">🧹 清空聊天记录</div>
-          <div class="dropdown-item danger" role="menuitem" tabindex="0" @click="onUserMenuAction('退出登录')" @keydown.enter="onUserMenuAction('退出登录')">🚪 退出登录</div>
-        </div>
-      </template>
     </header>
 
     <div class="message-scroll" ref="scrollRef">
@@ -120,11 +109,7 @@ const {
   requestFailed,
   messages,
   isOnline,
-  userMenuVisible,
   openSearch,
-  openUserMenu,
-  closeUserMenu,
-  onUserMenuAction,
   formatSources,
   renderMarkdown,
   handleSend,
@@ -133,11 +118,6 @@ const {
   clearMessages,
   maxQuestionLength
 } = useKnowledge()
-
-function handleClearChat() {
-  userMenuVisible.value = false
-  clearMessages()
-}
 </script>
 
 <style scoped>
@@ -219,47 +199,6 @@ function handleClearChat() {
 .icon-btn:hover {
   background: #e2e8f0;
 }
-.avatar {
-  width: 38px;
-  height: 38px;
-  border-radius: 50%;
-  background: linear-gradient(135deg, #fbbf24, #f97316);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 15px;
-  cursor: pointer;
-  box-shadow: 0 4px 12px rgba(249, 115, 22, 0.25);
-}
-.user-dropdown {
-  position: absolute;
-  top: 74px;
-  right: 28px;
-  background: white;
-  border-radius: 14px;
-  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
-  overflow: hidden;
-  z-index: 200;
-  min-width: 160px;
-}
-.dropdown-item {
-  padding: 11px 16px;
-  font-size: 14px;
-  cursor: pointer;
-  transition: background 0.2s;
-}
-.dropdown-item:hover {
-  background: #f1f5f9;
-}
-.dropdown-item.danger {
-  color: #dc2626;
-}
-.dropdown-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 150;
-}
-
 .message-scroll {
   flex: 1;
   width: 100%;
@@ -488,8 +427,6 @@ textarea {
 .doc-name:focus-visible,
 .op-btn:focus-visible,
 .icon-btn:focus-visible,
-.avatar:focus-visible,
-.dropdown-item:focus-visible,
 .welcome-suggest span:focus-visible,
 .retry-btn:focus-visible,
 .send-btn:focus-visible {
