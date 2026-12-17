@@ -3,10 +3,18 @@ import axios from 'axios'
 // API 前缀：来自环境变量，默认 /api（与 vite 代理配置保持一致）
 const API_BASE = import.meta.env.VITE_API_BASE || '/api'
 
-// 统一的 axios 实例，后续接后端时只需改这里的配置
+// 登录相关接口路径集中在这里，后端确定后只改这三行
+export const AUTH_ENDPOINTS = {
+  login: '/auth/login',
+  logout: '/auth/logout',
+  me: '/auth/me'
+}
+
+// 统一的 axios 实例，withCredentials 让请求自动携带 HttpOnly Cookie
 const http = axios.create({
   baseURL: API_BASE,
   timeout: 15000,
+  withCredentials: true,
 })
 
 // 响应拦截：把后端返回的数据直接取出，错误统一抛出
@@ -21,6 +29,9 @@ export const USE_MOCK = import.meta.env.VITE_USE_MOCK !== 'false'
 // ========== 真实接口（后端接入时启用，USE_MOCK=false） ==========
 
 export const api = {
+  login: (payload) => http.post(AUTH_ENDPOINTS.login, payload),
+  logout: () => http.post(AUTH_ENDPOINTS.logout),
+  getCurrentUser: () => http.get(AUTH_ENDPOINTS.me),
   getDocuments: () => http.get('/documents'),
   uploadDocument: (formData) => http.post('/documents/upload', formData),
   deleteDocument: (id) => http.delete(`/documents/${id}`),
