@@ -70,7 +70,7 @@ def upload_document(
                 existing = version_info["existing"] or {}
                 results.append({
                     "filename": filename,
-                    "status": "success",
+                    "status": "ok",
                     "document_id": existing.get("id"),
                     "chunks": existing.get("chunk_count"),
                     "size": existing.get("size"),
@@ -170,7 +170,7 @@ def upload_document(
 
             results.append({
                 "filename": filename,
-                "status": "success",
+                "status": "ok",
                 "document_id": doc_id,
                 "chunks": len(chunks),
                 "size": len(data),
@@ -203,7 +203,7 @@ def list_documents(
         raise HTTPException(status_code=403, detail="当前用户未分配部门，无法查看文档列表")
 
     sql = (
-        "SELECT id as document_id, filename, size, chunk_count, version, is_current, created_at "
+        "SELECT id, filename, size, version, is_current, created_at "
         "FROM documents WHERE department_id = %s"
     )
     if not show_all:
@@ -213,18 +213,22 @@ def list_documents(
     try:
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cursor:
             cursor.execute(sql, (department_id,))
-            rows = cursor.fetchall()
+            rows = [dict(row) for row in cursor.fetchall()]
     finally:
         conn.close()
 
-    documents = []
-    for row in rows:
-        row = dict(row)
-        if row.get("created_at") is not None:
-            row["created_at"] = row["created_at"].isoformat()
-        documents.append(row)
-
-    return {"documents": documents}
+    return [
+        {
+            "id": row["id"],
+            "name": row["filename"],
+            "previewText": "",
+            "size": row["size"],
+            "version": row.get("version"),
+            "is_current": row.get("is_current"),
+            "created_at": row["created_at"].isoformat() if row.get("created_at") else None,
+        }
+        for row in rows
+    ]
 
 
 @router.get("/api/documents/{doc_id}")

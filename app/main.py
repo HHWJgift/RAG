@@ -95,6 +95,11 @@ def health():
     return status
 
 
+@app.get("/api/health")
+def api_health():
+    return {"status": "ok"}
+
+
 @app.post("/api/login")
 def login(request: LoginRequest, response: Response):
     username = request.username.strip()

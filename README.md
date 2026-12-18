@@ -85,12 +85,13 @@ docker compose down -v            # 删除容器（数据在 ./local_data，不�
 | POST | `/api/login` | 登录：JSON `{username, password}`，成功后通过 Set-Cookie 下发 HttpOnly、SameSite=Lax 的 `session_id` |
 | POST | `/api/logout` | 退出登录：删除会话记录并清除 Cookie |
 | GET | `/api/me` | 当前登录用户信息（`id` / `username` / `department_id`） |
-| GET | `/health` | 健康检查（Qdrant / PostgreSQL / Ollama / MinIO） |
-| POST | `/api/documents` | 上传文档（**需登录**；form-data: `files`，支持多文件）；仅支持 `.pdf` / `.docx` / `.txt` / `.md`；自动版本管理；返回含 `version` / `is_current` / `superseded_doc_id` |
-| GET | `/api/documents` | 文档列表（**需登录**；仅返回本部门文档；默认只返回当前版本，`?show_all=true` 查看全部版本） |
+| GET | `/health` | 详细健康检查（Qdrant / PostgreSQL / Ollama / MinIO） |
+| GET | `/api/health` | 轻量健康检查，固定返回 `{"status":"ok"}` |
+| POST | `/api/documents` | 上传文档（**需登录**；form-data: `files`，支持多文件）；仅支持 `.pdf` / `.docx` / `.txt` / `.md`；自动版本管理；成功条目 `status` 为 `"ok"`，并返回 `document_id` / `filename` / `chunks` / `size` / `version` / `is_current` / `superseded_doc_id` |
+| GET | `/api/documents` | 文档列表（**需登录**；直接返回数组，字段：`id` / `name` / `previewText` / `size` / `version` / `is_current` / `created_at`；仅本部门；默认只返回当前版本，`?show_all=true` 查看全部版本） |
 | GET | `/api/documents/{id}` | 用户预览：直接返回原文件流（**需登录**；仅限本部门；`?download=1` 下载），不做任何文本转换 |
 | DELETE | `/api/documents/{id}` | 删除文档（**需登录**；仅限本部门，跨部门返回 403；MinIO 文件 + Qdrant 向量 + PostgreSQL 记录） |
-| POST | `/api/chat` | RAG 问答（**需登录**；仅召回本部门当前版本文档；纯文本答案 + 引用片段，问题上限 500 字；写入 chat_history 与 audit_logs） |
+| POST | `/api/chat` | RAG 问答（**需登录**；混合检索 + 阈值过滤，仅本部门当前版本；无命中直接拒答 `{"answer":"未找到","sources":[]}`；纯文本答案 + 引用片段，问题上限 500 字；写入 chat_history 与 audit_logs） |
 | GET | `/api/admin/audits` | 审计列表（**仅 admin**；筛选 `username` / `department_id` / `is_refusal` / `start_time` / `end_time`，分页 `page` / `page_size`） |
 | GET | `/api/admin/audits/{id}` | 审计详情（**仅 admin**；含 `recalled_chunks` / `filter_condition` / `citations`） |
 | GET | `/api/admin/audits/export` | 按相同筛选条件导出 CSV（**仅 admin**，`text/csv`） |
@@ -146,9 +147,17 @@ curl.exe -b cookies.txt -H "Content-Type: application/json" --data-binary "@ques
 - 文档列表默认只返回当前版本，`GET /api/documents?show_all=true` 可查看全部历史版本。
 - 删除仍按 `document_id` 删除该文档（Qdrant 向量 + MinIO 文件 + PostgreSQL 记录），不自动恢复旧版本。
 
+## 混合检索与拒答
+
+- **混合召回**：向量检索（Qdrant `query_points`）之外，额外对当前部门、当前版本的切片按 `payload.text` 做简单关键词/字面匹配（问题分词 + 中文 2 字滑窗），两路结果按 point id 合并去重，取最高分排序。
+- **阈值过滤**：`SCORE_THRESHOLD` 默认 `0.35`，低于阈值的结果直接丢弃；`TOP_K` 默认 `5`，控制单次返回的命中上限（`request.top_k` 超过 `TOP_K` 时按 `TOP_K` 截断）。
+- **拒答**：过滤后没有任何命中时，不调用大模型，直接返回 `{"answer": "未找到", "sources": []}`，并写入 `is_refusal = true` 的审计记录。
+- **引用强制对齐**：答案中的 `[n]` 若超出 `sources` 数量（或为 `[0]`），会自动删除该标记，保证引用不越界。
+- **sources 字段**：每项固定包含 `document_id`、`filename`、`name`（同 filename）、`chunk_index`、`chapter`（无则空字符串）、`page`（无则 `0`）、`score`、`text`。
+
 ## 问答审计
 
-- 每次 `POST /api/chat`（包括未召回任何内容的拒答）都会写入 PostgreSQL `audit_logs` 表：提问用户、问题、答案、召回片段 `recalled_chunks`、过滤条件 `filter_condition`、引用 `citations`、是否拒答 `is_refusal`、耗时 `latency_ms`、模型名 `model_name`、配置版本 `config_version`。
+- 每次 `POST /api/chat`（包括无命中时直接返回“未找到”的拒答）都会写入 PostgreSQL `audit_logs` 表：提问用户、问题、答案、召回片段 `recalled_chunks`、过滤条件 `filter_condition`（含 `department_id`、`is_current`、`score_threshold`、`top_k`）、引用 `citations`、是否拒答 `is_refusal`、耗时 `latency_ms`、模型名 `model_name`、配置版本 `config_version`。
 - 审计写入失败只打印日志，不影响问答接口返回。
 - 审计接口全部要求已登录且 `role = admin`，否则返回 **403**；非管理员返回 `403 需要管理员权限`。
 
@@ -165,14 +174,15 @@ curl.exe -b cookies.txt -H "Content-Type: application/json" --data-binary "@ques
    ```powershell
    curl.exe -c a.txt -H "Content-Type: application/json" --data-binary "@login.json" http://localhost:8000/api/login
    ```
-4. 上传 `说明.txt`（内容 A）→ 返回 `version: 1, is_current: true, superseded_doc_id: null`。
+   `GET /api/health` 应返回 `{"status": "ok"}`。
+4. 上传 `说明.txt`（内容 A）→ 返回 `status: "ok"`、`version: 1, is_current: true, superseded_doc_id: null`。
 5. 再次上传同一文件 → 返回相同 `document_id`、`version: 1`，并提示“文件内容未变化，未创建新版本”。
-6. 修改 `说明.txt` 内容后上传 → 返回 `version: 2, superseded_doc_id: <旧ID>`；`GET /api/documents` 只显示 v2，`?show_all=true` 显示 v1 + v2；数据库中旧版 `is_current=false`、`superseded_by=<新ID>`。
-7. 提问验证只召回当前版本；检查审计：
+6. 修改 `说明.txt` 内容后上传 → 返回 `version: 2, superseded_doc_id: <旧ID>`；`GET /api/documents` 返回数组且只含 v2（字段 `id` / `name` / `previewText` / `size` / `version` / `is_current` / `created_at`），`?show_all=true` 显示 v1 + v2；数据库中旧版 `is_current=false`、`superseded_by=<新ID>`。
+7. 提问验证混合检索与阈值过滤：`sources` 每项应含 `document_id / filename / name / chunk_index / chapter / page / score / text`；答案中的 `[n]` 不会超过 `sources` 数量。检查审计：
    ```bash
    docker compose exec postgres psql -U root -d rag -c "SELECT id, username, question, is_refusal, latency_ms, model_name, config_version FROM audit_logs ORDER BY id DESC LIMIT 5;"
    ```
-   提问一个知识库中没有的问题，应生成 `is_refusal = true` 的记录。
+   提问一个知识库中没有的问题，应直接返回 `{"answer":"未找到","sources":[]}` 并生成 `is_refusal = true` 的记录。
 8. 管理员访问 `GET /api/admin/audits?page=1&page_size=10`、`/api/admin/audits/{id}`、`/api/admin/audits/export` 均成功；用 `B_user`（user）访问同样接口应返回 403。
 
 ## 配置（.env）
@@ -209,6 +219,8 @@ cp .env.example .env              # Windows PowerShell: Copy-Item .env.example .
 | `SESSION_TTL_DAYS` | `7` | 登录会话有效天数 |
 | `MINIO_BUCKET` | `rag-documents` | 文件桶，后端启动时自动创建 |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `800` / `150` | 切片长度与冗余重叠 |
+| `SCORE_THRESHOLD` | `0.35` | 检索相似度阈值，低于该值的命中丢弃 |
+| `TOP_K` | `5` | 单次检索返回的最大命中条数 |
 
 云端模式示例：
 

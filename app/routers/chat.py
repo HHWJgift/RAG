@@ -1,18 +1,18 @@
-"""问答路由（含部门/当前版本过滤与问答审计）。"""
+"""问答路由（混合检索、阈值过滤、强制引用对齐、问答审计）。"""
 import datetime
+import re
 import time
 
 from fastapi import APIRouter, Depends, HTTPException
-from qdrant_client.http import models as qm
 
-from app.config import CONFIG_VERSION, QDRANT_COLLECTION
+from app.config import CONFIG_VERSION, SCORE_THRESHOLD, TOP_K
 from app.db import _db_connection
 from app.schemas import ChatRequest
 from app.security import get_current_user
 from app.services.audit import write_audit_log
 from app.services.embedding import embed_texts
 from app.services.llm import call_chat, current_model_name
-from app.services.vector_store import qdrant
+from app.services.retrieval import hybrid_search
 
 router = APIRouter()
 
@@ -28,9 +28,22 @@ REFUSAL_HINTS = (
     "无法从参考资料",
 )
 
+_CITATION_RE = re.compile(r"\[(\d+)\]")
+
 
 def _is_refusal_answer(answer: str) -> bool:
     return any(hint in (answer or "") for hint in REFUSAL_HINTS)
+
+
+def _align_citations(answer: str, source_count: int) -> str:
+    """强制引用对齐：删除超出 sources 数量的 [n] 标记（含 [0]）。"""
+    def _replace(match: re.Match) -> str:
+        index = int(match.group(1))
+        if 1 <= index <= source_count:
+            return match.group(0)
+        return ""
+
+    return _CITATION_RE.sub(_replace, answer or "")
 
 
 def _safe_write_audit(
@@ -89,38 +102,28 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
             detail="向量服务未返回结果，请检查嵌入模型（Ollama / GLM）是否可用后重试",
         )
 
-    top_k = max(1, min(request.top_k, 20))
+    limit = max(1, min(request.top_k, TOP_K)) if TOP_K > 0 else max(1, min(request.top_k, 20))
     filter_condition = {
         "department_id": department_id,
         "is_current": True,
-        "top_k": top_k,
+        "score_threshold": SCORE_THRESHOLD,
+        "top_k": limit,
     }
 
     try:
-        result = qdrant.query_points(
-            collection_name=QDRANT_COLLECTION,
-            query=vectors[0],
-            query_filter=qm.Filter(
-                must=[
-                    qm.FieldCondition(
-                        key="department_id",
-                        match=qm.MatchValue(value=department_id),
-                    ),
-                    qm.FieldCondition(
-                        key="is_current",
-                        match=qm.MatchValue(value=True),
-                    ),
-                ]
-            ),
-            limit=top_k,
-            with_payload=True,
+        hits = hybrid_search(
+            department_id=department_id,
+            query_vector=vectors[0],
+            question=question,
+            limit=limit,
+            score_threshold=SCORE_THRESHOLD,
         )
-        hits = result.points
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"检索失败: {exc}")
 
+    # 过滤后无命中：直接拒答，不调用大模型
     if not hits:
-        refusal_answer = "知识库中暂未检索到相关内容，请先上传文档。"
+        refusal_answer = "未找到"
         _safe_write_audit(
             current_user=current_user,
             department_id=department_id,
@@ -138,32 +141,31 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
     sources = []
     recalled_chunks = []
     for index, hit in enumerate(hits, start=1):
-        payload = hit.payload or {}
+        payload = hit.get("payload") or {}
         text = payload.get("text", "")
+        chapter = payload.get("chapter") or ""
+        page = payload.get("page") or 0
         blocks.append(
             f"[{index}] 文件：{payload.get('filename', '未知')}"
             f"（片段 {payload.get('chunk_index', '?')}）\n{text}"
         )
-        sources.append(
-            {
-                "document_id": payload.get("document_id"),
-                "filename": payload.get("filename"),
-                "chunk_index": payload.get("chunk_index"),
-                "score": hit.score,
-                "text": text,
-            }
-        )
-        recalled_chunks.append(
-            {
-                "document_id": payload.get("document_id"),
-                "filename": payload.get("filename"),
-                "version": payload.get("version"),
-                "is_current": payload.get("is_current"),
-                "chunk_index": payload.get("chunk_index"),
-                "score": hit.score,
-                "text": text,
-            }
-        )
+        source = {
+            "document_id": payload.get("document_id"),
+            "filename": payload.get("filename"),
+            "name": payload.get("filename"),
+            "chunk_index": payload.get("chunk_index"),
+            "chapter": chapter,
+            "page": page,
+            "score": hit.get("score"),
+            "text": text,
+        }
+        sources.append(source)
+        recalled_chunks.append({
+            **source,
+            "version": payload.get("version"),
+            "is_current": payload.get("is_current"),
+            "retrieval_source": hit.get("source"),
+        })
 
     context = "\n\n".join(blocks)
     messages = [
@@ -188,6 +190,8 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
 
     # 保证 answer 始终是纯文本字符串，前端无需再做 Markdown 渲染
     answer = answer if isinstance(answer, str) else str(answer)
+    # 引用强制对齐：越界 [n] 直接删除
+    answer = _align_citations(answer, len(sources))
 
     try:
         conn = _db_connection()
