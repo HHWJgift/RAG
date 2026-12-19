@@ -1,38 +1,92 @@
 import { ref } from 'vue'
+import { api, mock, USE_MOCK } from '../api/knowledge'
 
-export function usePreview() {
+function extractError(err, fallback) {
+  const data = err?.response?.data
+  if (typeof data === 'string') return data
+  return data?.detail || data?.message || err?.message || fallback
+}
+
+function revokeObjectUrl(url) {
+  if (url && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url)
+}
+
+export function usePreview(showToast = () => {}) {
   // ========== 视图切换 ==========
   const rightView = ref('chat')
   const currentDoc = ref({})
+  const previewContent = ref('')
+  const previewUrl = ref('')
+  const previewLoading = ref(false)
+  const previewError = ref('')
 
-  function openPreview(doc) {
+  function resetPreview() {
+    revokeObjectUrl(previewUrl.value)
+    previewUrl.value = ''
+    previewContent.value = ''
+    previewError.value = ''
+  }
+
+  async function loadPreview(doc) {
+    resetPreview()
+    previewLoading.value = true
+    try {
+      const blob = USE_MOCK ? await mock.getDocument(doc.id) : await api.getDocument(doc.id)
+      const type = String(blob?.type || '')
+      if (type.includes('pdf') || type.startsWith('image/')) {
+        previewUrl.value = URL.createObjectURL(blob)
+      } else {
+        previewContent.value = typeof blob?.text === 'function' ? await blob.text() : String(blob || '')
+      }
+    } catch (err) {
+      console.error(err)
+      previewError.value = extractError(err, '预览加载失败')
+    } finally {
+      previewLoading.value = false
+    }
+  }
+
+  async function openPreview(doc) {
     currentDoc.value = doc
     rightView.value = 'preview'
+    await loadPreview(doc)
   }
 
   function goChat() {
+    resetPreview()
     rightView.value = 'chat'
   }
 
-  function handleDownload(doc) {
-    // 内容是纯文本预览，按 .txt 下载，避免“.pdf 扩展名 + 文本内容”打不开
-    const blob = new Blob([doc.previewText], { type: 'text/plain;charset=utf-8' })
-    const tempUrl = URL.createObjectURL(blob)
-    const aTag = document.createElement('a')
-    aTag.href = tempUrl
-    const textName = doc.name.replace(/\.[^.]+$/, '') + '.txt'
-    aTag.download = textName
-    document.body.appendChild(aTag)
-    aTag.click()
-    document.body.removeChild(aTag)
-    URL.revokeObjectURL(tempUrl)
+  async function handleDownload(doc) {
+    try {
+      // 真实模式请求文件流；mock 模式返回同结构 Blob
+      const blob = USE_MOCK
+        ? await mock.getDocument(doc.id, true)
+        : await api.getDocument(doc.id, true)
+      const tempUrl = URL.createObjectURL(blob)
+      const aTag = document.createElement('a')
+      aTag.href = tempUrl
+      aTag.download = doc.name || 'document'
+      document.body.appendChild(aTag)
+      aTag.click()
+      document.body.removeChild(aTag)
+      URL.revokeObjectURL(tempUrl)
+    } catch (err) {
+      console.error(err)
+      showToast(extractError(err, '下载失败，请重试'))
+    }
   }
 
   return {
     rightView,
     currentDoc,
+    previewContent,
+    previewUrl,
+    previewLoading,
+    previewError,
     openPreview,
     goChat,
-    handleDownload
+    handleDownload,
+    disposePreview: resetPreview
   }
 }

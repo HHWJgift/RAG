@@ -2,7 +2,13 @@ import { ref, nextTick, watch } from 'vue'
 import { api, mock, USE_MOCK } from '../api/knowledge'
 
 const CHAT_STORAGE_KEY = 'rag-ui-messages'
-export const MAX_QUESTION_LENGTH = 2000
+export const MAX_QUESTION_LENGTH = 500
+
+function extractError(err, fallback) {
+  const data = err?.response?.data
+  if (typeof data === 'string') return data
+  return data?.detail || data?.message || err?.message || fallback
+}
 
 // 聊天记录持久化时只保留纯数据字段，避免把函数/响应式对象一并序列化
 function loadStoredMessages() {
@@ -111,6 +117,7 @@ export function useChat({ nextId, showToast }) {
     } catch (err) {
       console.error(err)
       requestFailed.value = true
+      showToast(extractError(err, '回答失败，请重试'))
     } finally {
       isWaiting.value = false
       await scrollBottom()

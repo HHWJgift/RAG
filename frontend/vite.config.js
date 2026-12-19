@@ -17,14 +17,13 @@ export default defineConfig(({ mode }) => {
         '@': fileURLToPath(new URL('./src', import.meta.url)),
       },
     },
-    // 开发服务器代理：把 /api 请求转发到后端，避免跨域
-    // 后端地址由 VITE_API_PROXY_TARGET 配置，未配置时转发到本地 8080
+    // 开发服务器代理：把 /api 原样转发到后端，避免跨域
+    // 后端地址由 VITE_API_PROXY_TARGET 配置，未配置时转发到本地 8100
     server: {
       proxy: {
         '/api': {
-          target: env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:8080',
+          target: env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:8100',
           changeOrigin: true,
-          rewrite: (path) => path.replace(/^\/api/, ''),
         },
       },
     },

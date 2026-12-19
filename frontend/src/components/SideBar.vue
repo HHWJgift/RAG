@@ -126,6 +126,7 @@
       <template v-if="userMenuVisible">
         <div class="dropdown-backdrop" @click="closeUserMenu"></div>
         <div class="user-dropdown" role="menu">
+          <div class="dropdown-item" role="menuitem" tabindex="0" @click="goAudits" @keydown.enter="goAudits">📋 审计管理</div>
           <div class="dropdown-item" role="menuitem" tabindex="0" @click="onUserMenuAction('个人中心')" @keydown.enter="onUserMenuAction('个人中心')">👤 个人中心</div>
           <div class="dropdown-item" role="menuitem" tabindex="0" @click="onUserMenuAction('设置')" @keydown.enter="onUserMenuAction('设置')">⚙️ 设置</div>
           <div class="dropdown-item danger" role="menuitem" tabindex="0" @click="handleLogout" @keydown.enter="handleLogout">🚪 退出登录</div>
@@ -163,6 +164,11 @@ const {
   closeUserMenu,
   onUserMenuAction
 } = useKnowledge()
+
+function goAudits() {
+  closeUserMenu()
+  router.push('/admin/audits')
+}
 
 async function handleLogout() {
   closeUserMenu()

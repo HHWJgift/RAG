@@ -19,7 +19,10 @@
           <span>📄 {{ currentDoc.name }}</span>
           <span>预览内容</span>
         </div>
-        <pre>{{ currentDoc.previewText }}</pre>
+        <div v-if="previewLoading" class="preview-state">预览加载中…</div>
+        <div v-else-if="previewError" class="preview-state error">{{ previewError }}</div>
+        <iframe v-else-if="previewUrl" :src="previewUrl" class="preview-frame" title="文档预览"></iframe>
+        <pre v-else>{{ previewContent }}</pre>
       </div>
     </div>
   </div>
@@ -28,7 +31,8 @@
 <script setup>
 import { useKnowledge } from '../composables/useKnowledgeBase'
 
-const { currentDoc, handleDownload, goChat } = useKnowledge()
+const { currentDoc, previewContent, previewUrl, previewLoading, previewError, handleDownload, goChat } =
+  useKnowledge()
 </script>
 
 <style scoped>
@@ -136,6 +140,23 @@ const { currentDoc, handleDownload, goChat } = useKnowledge()
   word-break: break-word;
   font-family: inherit;
   color: #1e293b;
+  margin: 0;
+}
+.preview-state {
+  padding: 48px 28px;
+  text-align: center;
+  font-size: 14px;
+  color: #94a3b8;
+}
+.preview-state.error {
+  color: #dc2626;
+}
+.preview-frame {
+  display: block;
+  width: 100%;
+  height: 70vh;
+  border: none;
+  background: #f8fafc;
 }
 
 /* ===== 响应式 ===== */

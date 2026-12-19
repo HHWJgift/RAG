@@ -1,7 +1,13 @@
 import { ref, computed } from 'vue'
 import { api, mock, USE_MOCK } from '../api/knowledge'
 
-export function useDocuments({ nextId, showToast, preview }) {
+function extractError(err, fallback) {
+  const data = err?.response?.data
+  if (typeof data === 'string') return data
+  return data?.detail || data?.message || err?.message || fallback
+}
+
+export function useDocuments({ showToast, preview }) {
   // ========== 搜索功能 ==========
   const searchVisible = ref(false)
   const searchKey = ref('') // 输入框里的临时搜索词
@@ -39,7 +45,7 @@ export function useDocuments({ nextId, showToast, preview }) {
       docList.value = USE_MOCK ? await mock.getDocuments() : await api.getDocuments()
     } catch (err) {
       console.error(err)
-      docError.value = '文档加载失败'
+      docError.value = extractError(err, '文档加载失败')
       docList.value = []
     } finally {
       docLoading.value = false
@@ -60,6 +66,7 @@ export function useDocuments({ nextId, showToast, preview }) {
     try {
       // 真实模式下先通知后端，成功后再更新界面
       if (!USE_MOCK) await api.deleteDocument(target.id)
+      else await mock.deleteDocument(target.id)
       const idx = docList.value.findIndex((d) => d.id === target.id)
       if (idx > -1) docList.value.splice(idx, 1)
       if (preview.currentDoc.value.id === target.id) {
@@ -69,7 +76,7 @@ export function useDocuments({ nextId, showToast, preview }) {
       toDeleteDoc.value = null
     } catch (err) {
       console.error(err)
-      showToast('删除失败，请重试')
+      showToast(extractError(err, '删除失败，请重试'))
     }
   }
 
@@ -84,39 +91,50 @@ export function useDocuments({ nextId, showToast, preview }) {
     const files = Array.from(e.target.files || [])
     if (!files.length) return
 
+    const validFiles = files.filter((file) => file.size <= MAX_FILE_SIZE)
+    let rejected = files.length - validFiles.length
     let added = 0
-    let rejected = 0
-    for (const file of files) {
-      if (file.size > MAX_FILE_SIZE) {
-        rejected++
-        continue
-      }
-      if (USE_MOCK) {
-        // mock 模式：沿用本地预览文案
-        docList.value.push({
-          id: nextId(),
-          name: file.name,
-          previewText: `【${file.name}】\n\n这里是该文档解析后的正文内容，后端接入后会展示真实文档文本。`
-        })
-        added++
-      } else {
-        // 真实模式：走上传接口，成功后重新拉取列表
-        try {
+    let uploadError = ''
+
+    if (validFiles.length) {
+      try {
+        if (USE_MOCK) {
+          // mock 模式：按约定表结构返回上传结果，再补成列表项
+          const results = await mock.uploadDocument(validFiles)
+          results.forEach((result, index) => {
+            docList.value.push({
+              id: result.document_id,
+              name: result.filename,
+              previewText: `【${result.filename}】\n\n这里是该文档解析后的正文内容，后端接入后会展示真实文档文本。`,
+              size: validFiles[index]?.size ?? 0,
+              version: 1,
+              is_current: true,
+              created_at: new Date().toISOString()
+            })
+          })
+          added = results.filter((result) => result.status === 'ok').length
+        } else {
+          // 真实模式：按约定表用一个请求传多个文件，字段名为 files
           const formData = new FormData()
-          formData.append('file', file)
-          await api.uploadDocument(formData)
-          added++
-        } catch {
-          rejected++
+          validFiles.forEach((file) => formData.append('files', file))
+          const results = await api.uploadDocument(formData)
+          added = Array.isArray(results)
+            ? results.filter((result) => result.status === 'ok' || result.status === 'success').length
+            : validFiles.length
         }
+      } catch (err) {
+        console.error(err)
+        uploadError = extractError(err, '上传失败')
+        rejected += validFiles.length
       }
     }
 
     if (!USE_MOCK && added) await loadDocuments()
     e.target.value = ''
     let tip = ''
-    if (added) tip += `成功${added ? '添加' : ''} ${added} 个文档`
+    if (added) tip += `成功添加 ${added} 个文档`
     if (rejected) tip += `${tip ? '，' : ''}${rejected} 个文件超过 50MB 或上传失败`
+    if (uploadError) tip += `${tip ? '，' : ''}${uploadError}`
     showToast(tip || '未选择有效文件')
   }
 

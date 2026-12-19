@@ -31,9 +31,9 @@ export function createKnowledgeBase() {
   }
 
   // ========== 业务模块装配 ==========
-  const preview = usePreview()
+  const preview = usePreview(showToast)
   const chat = useChat({ nextId, showToast })
-  const documents = useDocuments({ nextId, showToast, preview })
+  const documents = useDocuments({ showToast, preview })
 
   const { searchVisible, closeSearch, deleteConfirmVisible, loadDocuments } = documents
 
@@ -82,6 +82,7 @@ export function createKnowledgeBase() {
   })
   onUnmounted(() => {
     document.removeEventListener('keydown', onKeydown)
+    preview.disposePreview()
     if (toastTimer) clearTimeout(toastTimer)
   })
 

@@ -1,10 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { apiMock, mockState } = vi.hoisted(() => ({
+const { apiMock, mockMock, mockState } = vi.hoisted(() => ({
   apiMock: {
     login: vi.fn(),
     logout: vi.fn(),
     getCurrentUser: vi.fn()
+  },
+  mockMock: {
+    login: vi.fn(async (payload) => {
+      const username = String(payload?.username || '').trim()
+      const password = String(payload?.password || '')
+      if (!username || !password) throw new Error('请输入用户名和密码')
+      return { message: '登录成功', user: { id: 1, username, department_id: 1 } }
+    }),
+    logout: vi.fn(async () => ({ message: '已退出' })),
+    getCurrentUser: vi.fn(async () => ({ id: 1, username: 'demo', department_id: 1 }))
   },
   mockState: { useMock: true }
 }))
@@ -14,7 +24,7 @@ vi.mock('../../api/knowledge', () => ({
     return mockState.useMock
   },
   api: apiMock,
-  mock: {},
+  mock: mockMock,
   default: {}
 }))
 
@@ -49,7 +59,8 @@ describe('useAuth 登录状态', () => {
     expect(authStore.user.value).toEqual({
       id: 1,
       username: 'alice',
-      department: '研发部'
+      department_id: 1,
+      department: '1'
     })
     expect(authStore.isLoggedIn.value).toBe(true)
     expect(sessionStorage.getItem('rag-ui-mock-session')).toBe('1')
@@ -73,6 +84,7 @@ describe('useAuth 登录状态', () => {
     sessionStorage.setItem('rag-ui-mock-session', '1')
     await authStore.ensureInitialized()
     expect(authStore.user.value.username).toBe('demo')
+    expect(authStore.user.value.department_id).toBe(1)
     expect(authStore.checking.value).toBe(false)
   })
 
@@ -85,17 +97,22 @@ describe('useAuth 登录状态', () => {
     expect(authStore.checking.value).toBe(false)
   })
 
-  it('真实模式登录会归一化后端字段', async () => {
+  it('真实模式登录会归一化 department_id 字段', async () => {
     mockState.useMock = false
-    apiMock.login.mockResolvedValueOnce({ id: 9, userName: 'bob', dept: '市场部' })
+    apiMock.login.mockResolvedValueOnce({ id: 9, userName: 'bob', department_id: 2 })
     const ok = await authStore.login({ username: 'bob', password: 'x' })
     expect(ok).toBe(true)
-    expect(authStore.user.value).toEqual({ id: 9, username: 'bob', department: '市场部' })
+    expect(authStore.user.value).toEqual({
+      id: 9,
+      username: 'bob',
+      department_id: 2,
+      department: '2'
+    })
   })
 
   it('真实模式登录失败会保存错误提示', async () => {
     mockState.useMock = false
-    apiMock.login.mockRejectedValueOnce({ response: { data: { message: '密码错误' } } })
+    apiMock.login.mockRejectedValueOnce({ response: { data: { detail: '密码错误' } } })
     const ok = await authStore.login({ username: 'bob', password: 'wrong' })
     expect(ok).toBe(false)
     expect(authStore.error.value).toBe('密码错误')

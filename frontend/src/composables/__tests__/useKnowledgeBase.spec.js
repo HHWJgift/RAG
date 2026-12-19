@@ -7,7 +7,7 @@ if (typeof globalThis.localStorage === 'undefined') {
   const memory = new Map()
   globalThis.localStorage = {
     getItem: (key) => (memory.has(key) ? memory.get(key) : null),
-    setItem: (key, value) => memory.set(key, String(value)),
+    setItem: (key, value) => (memory.set(key, String(value))),
     removeItem: (key) => memory.delete(key),
     clear: () => memory.clear(),
   }
@@ -20,17 +20,31 @@ vi.mock('../../api/knowledge', () => ({
     getDocuments: vi.fn(),
     uploadDocument: vi.fn(),
     deleteDocument: vi.fn(),
+    getDocument: vi.fn(),
     askQuestion: vi.fn(),
     checkHealth: vi.fn(),
+    getAudits: vi.fn(),
+    exportAudits: vi.fn(),
+    getAuditDetail: vi.fn(),
   },
   mock: {
     getDocuments: vi.fn(async () => [
-      { id: 1, name: '员工手册.pdf', previewText: '手册正文' },
-      { id: 2, name: '项目规范.pdf', previewText: '规范正文' },
+      { id: 1, name: '员工手册.pdf', previewText: '手册正文', size: 1024, version: 1, is_current: true, created_at: '2026-01-01T00:00:00Z' },
+      { id: 2, name: '项目规范.pdf', previewText: '规范正文', size: 2048, version: 1, is_current: true, created_at: '2026-01-02T00:00:00Z' },
     ]),
+    uploadDocument: vi.fn(async (files) =>
+      Array.from(files).map((file, index) => ({
+        filename: file.name,
+        status: 'ok',
+        document_id: 100 + index,
+        chunks: 1
+      }))
+    ),
+    deleteDocument: vi.fn(async (id) => ({ deleted: id, files: [] })),
+    getDocument: vi.fn(async () => new Blob(['模拟文档内容'], { type: 'text/plain;charset=utf-8' })),
     askQuestion: vi.fn(async () => ({
       answer: '这是回答',
-      sources: ['员工手册.pdf'],
+      sources: [{ name: '员工手册.pdf', document_id: 1, chunk_index: 0, score: 0.9, text: '手册正文' }],
     })),
     nextId: () => 999,
   },
@@ -69,7 +83,7 @@ describe('useKnowledgeBase 业务逻辑', () => {
     expect(store.messages.value).toHaveLength(2)
     expect(store.messages.value[0].role).toBe('user')
     expect(store.messages.value[1].role).toBe('assistant')
-    expect(store.messages.value[1].sources).toEqual(['员工手册.pdf'])
+    expect(store.messages.value[1].sources[0].name).toBe('员工手册.pdf')
   })
 
   it('retrySend 只重发回答，不重复插入用户消息', async () => {

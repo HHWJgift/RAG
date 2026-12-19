@@ -1,8 +1,7 @@
 import { ref, computed } from 'vue'
-import { api, USE_MOCK } from '../api/knowledge'
+import { api, mock, USE_MOCK } from '../api/knowledge'
 
 const MOCK_SESSION_KEY = 'rag-ui-mock-session'
-const MOCK_USER = { id: 1, username: 'demo', department: '研发部' }
 
 const user = ref(null)
 const checking = ref(true)
@@ -41,24 +40,28 @@ function clearUser() {
 function normalizeUser(data) {
   if (!data) return null
   const raw = data.user || data
+  const departmentId = raw.department_id ?? raw.departmentId ?? null
   return {
     id: raw.id ?? raw.userId ?? null,
     username: raw.username ?? raw.userName ?? raw.name ?? '',
-    department: raw.department ?? raw.dept ?? raw.departmentName ?? ''
+    department_id: departmentId,
+    department:
+      raw.department ?? raw.dept ?? raw.departmentName ??
+      (departmentId != null ? String(departmentId) : '')
   }
 }
 
 function extractError(err) {
   const data = err?.response?.data
   if (typeof data === 'string') return data
-  return data?.message || data?.detail || err?.message || ''
+  return data?.detail || data?.message || err?.message || ''
 }
 
 async function checkSession() {
   error.value = ''
   try {
     if (USE_MOCK) {
-      setUser(readMockSession() ? { ...MOCK_USER } : null)
+      setUser(readMockSession() ? normalizeUser(await mock.getCurrentUser()) : null)
     } else {
       setUser(normalizeUser(await api.getCurrentUser()))
     }
@@ -80,13 +83,7 @@ async function login(payload) {
   error.value = ''
   try {
     if (USE_MOCK) {
-      const username = String(payload?.username || '').trim()
-      const password = String(payload?.password || '')
-      if (!username || !password) {
-        error.value = '请输入用户名和密码'
-        return false
-      }
-      setUser({ ...MOCK_USER, username })
+      setUser(normalizeUser(await mock.login(payload)))
       writeMockSession(true)
       return true
     }
@@ -108,6 +105,7 @@ async function logout() {
   error.value = ''
   try {
     if (!USE_MOCK) await api.logout()
+    else await mock.logout()
   } catch {
     // 退出接口失败时也要清掉前端登录态
   } finally {
