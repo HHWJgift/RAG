@@ -119,13 +119,53 @@ describe('useKnowledgeBase 业务逻辑', () => {
     expect(store.formatSources('not-array')).toBe('')
   })
 
-  it('renderMarkdown 转义 HTML 并渲染加粗/列表/引用', () => {
+  it('renderMarkdown 转义 HTML 并渲染加粗/列表/可点击引用', () => {
     const { store } = setupStore()
     const html = store.renderMarkdown('<script>alert(1)</script>\n**重点**\n- 列表项 [1]')
     expect(html).not.toContain('<script>')
     expect(html).toContain('&lt;script&gt;')
     expect(html).toContain('<strong>重点</strong>')
-    expect(html).toContain('<li>列表项 <sup class="cite">[1]</sup></li>')
+    expect(html).toContain(
+      '<li>列表项 <button type="button" class="cite" data-cite="1" aria-label="查看引用 1">[1]</button></li>'
+    )
+  })
+
+  it('onBubbleClick 按 data-cite 打开对应来源，closeCitation 关闭', () => {
+    const { store } = setupStore()
+    const msg = {
+      sources: [
+        { name: 'a.pdf', text: 'A 片段' },
+        { name: 'b.pdf', text: 'B 片段' }
+      ]
+    }
+    const btn = { getAttribute: () => '2', closest: () => btn }
+    store.onBubbleClick({ target: btn }, msg)
+    expect(store.activeCitation.value.index).toBe(2)
+    expect(store.activeCitation.value.source.name).toBe('b.pdf')
+
+    store.closeCitation()
+    expect(store.activeCitation.value).toBeNull()
+  })
+
+  it('locateCitation 切换到预览并带上来源锚点', () => {
+    const { store } = setupStore()
+    store.openCitation(1, {
+      sources: [
+        {
+          document_id: 1,
+          filename: '员工手册.pdf',
+          chapter: '第 2 章',
+          page: 5,
+          chunk_index: 0,
+          text: '原文片段'
+        }
+      ]
+    })
+    store.locateCitation()
+    expect(store.rightView.value).toBe('preview')
+    expect(store.previewAnchor.value.page).toBe(5)
+    expect(store.previewAnchor.value.text).toBe('原文片段')
+    expect(store.activeCitation.value).toBeNull()
   })
 
   it('搜索只有点“搜索”才应用，关闭会重置', async () => {

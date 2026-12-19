@@ -140,19 +140,25 @@ export const mock = {
     await new Promise((resolve) => setTimeout(resolve, 1400))
     return {
       answer:
-        '报销流程：员工填写申请单，附上票据，部门负责人审批，转交财务复核，复核完成执行打款。',
+        '报销流程：员工填写申请单，附上票据[1]，部门负责人审批，转交财务复核[2]，复核完成执行打款。',
       sources: [
         {
           name: '员工手册.pdf',
+          filename: '员工手册.pdf',
           document_id: 1,
           chunk_index: 0,
+          chapter: '第 2 章 费用报销',
+          page: 5,
           score: 0.92,
           text: '报销需要填写申请单，票据需要部门负责人审批。'
         },
         {
           name: '财务规范.md',
+          filename: '财务规范.md',
           document_id: 3,
           chunk_index: 2,
+          chapter: '',
+          page: 0,
           score: 0.86,
           text: '审批完成后交由财务复核，复核通过后执行打款。'
         }

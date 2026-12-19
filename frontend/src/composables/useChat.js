@@ -96,7 +96,10 @@ export function useChat({ nextId, showToast }) {
   function inlineMarkdown(text) {
     return text
       .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-      .replace(/\[(\d+)\]/g, '<sup class="cite">[$1]</sup>')
+      .replace(
+        /\[(\d+)\]/g,
+        '<button type="button" class="cite" data-cite="$1" aria-label="查看引用 $1">[$1]</button>'
+      )
   }
 
   // 只负责请求并追加 AI 回答，不插入用户消息（重试复用它，避免重复）
@@ -152,11 +155,35 @@ export function useChat({ nextId, showToast }) {
   // 清空聊天记录（同时清除持久化缓存）
   function clearMessages() {
     messages.value = []
+    activeCitation.value = null
     try {
       localStorage.removeItem(CHAT_STORAGE_KEY)
     } catch {
       // 忽略 localStorage 不可用
     }
+  }
+
+  // ===== 引用弹窗状态 =====
+  // 当前点开的引用：{ index, source }，source 为 sources 中对应的条目
+  const activeCitation = ref(null)
+
+  // 点击回答里的 [n]：n 从 1 开始，对应 sources[n-1]
+  function openCitation(index, msg) {
+    const source = msg?.sources?.[index - 1]
+    if (!source) return
+    activeCitation.value = { index, source }
+  }
+
+  function closeCitation() {
+    activeCitation.value = null
+  }
+
+  // 事件委托：点击回答区域时，若点到 [n] 按钮则打开对应引用
+  function onBubbleClick(event, msg) {
+    const btn = event.target?.closest?.('[data-cite]')
+    if (!btn) return
+    const index = Number(btn.getAttribute('data-cite'))
+    if (Number.isInteger(index) && index > 0) openCitation(index, msg)
   }
 
   return {
@@ -171,6 +198,10 @@ export function useChat({ nextId, showToast }) {
     retrySend,
     quickAsk,
     clearMessages,
+    activeCitation,
+    openCitation,
+    closeCitation,
+    onBubbleClick,
     maxQuestionLength: MAX_QUESTION_LENGTH
   }
 }

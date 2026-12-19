@@ -19,6 +19,8 @@ export function usePreview(showToast = () => {}) {
   const previewUrl = ref('')
   const previewLoading = ref(false)
   const previewError = ref('')
+  // 引用定位锚点：{ chapter, page, chunk_index, text }，来自被点开的引用来源
+  const previewAnchor = ref(null)
 
   function resetPreview() {
     revokeObjectUrl(previewUrl.value)
@@ -46,13 +48,15 @@ export function usePreview(showToast = () => {}) {
     }
   }
 
-  async function openPreview(doc) {
+  async function openPreview(doc, anchor = null) {
+    previewAnchor.value = anchor
     currentDoc.value = doc
     rightView.value = 'preview'
     await loadPreview(doc)
   }
 
   function goChat() {
+    previewAnchor.value = null
     resetPreview()
     rightView.value = 'chat'
   }
@@ -84,6 +88,7 @@ export function usePreview(showToast = () => {}) {
     previewUrl,
     previewLoading,
     previewError,
+    previewAnchor,
     openPreview,
     goChat,
     handleDownload,

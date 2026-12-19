@@ -12,6 +12,7 @@
     <!-- ============ 弹窗 ============ -->
     <DeleteModal />
     <SearchModal />
+    <CitationModal />
 
     <!-- 轻量提示（替代 alert） -->
     <transition name="toast">
@@ -28,6 +29,7 @@ import ChatPanel from './components/ChatPanel.vue'
 import DocPreview from './components/DocPreview.vue'
 import DeleteModal from './components/DeleteModal.vue'
 import SearchModal from './components/SearchModal.vue'
+import CitationModal from './components/CitationModal.vue'
 
 // 整个应用创建一次状态仓库，向下注入，所有组件共享同一份状态
 const kb = createKnowledgeBase()
@@ -86,6 +88,17 @@ body,
   color: #2563eb;
   font-size: 11px;
   margin-left: 1px;
+  border: none;
+  background: #eef4ff;
+  border-radius: 5px;
+  padding: 0 4px;
+  cursor: pointer;
+  vertical-align: super;
+  line-height: 1.4;
+  transition: background 0.2s;
+}
+.cite:hover {
+  background: #dbeafe;
 }
 
 /* 滚动条美化 */
