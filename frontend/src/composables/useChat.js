@@ -1,8 +1,15 @@
 import { ref, nextTick, watch } from 'vue'
 import { api, mock, USE_MOCK } from '../api/knowledge'
+import { authStore } from './useAuth'
 
-const CHAT_STORAGE_KEY = 'rag-ui-messages'
+const CHAT_STORAGE_PREFIX = 'rag-ui-messages:'
 export const MAX_QUESTION_LENGTH = 500
+
+// 聊天记录按账号隔离，避免换账号读到同一份；未登录时用 anonymous 兜底
+function chatStorageKey(user) {
+  const id = user?.id ?? user?.username
+  return `${CHAT_STORAGE_PREFIX}${id ?? 'anonymous'}`
+}
 
 function extractError(err, fallback) {
   const data = err?.response?.data
@@ -11,9 +18,9 @@ function extractError(err, fallback) {
 }
 
 // 聊天记录持久化时只保留纯数据字段，避免把函数/响应式对象一并序列化
-function loadStoredMessages() {
+function loadStoredMessages(user) {
   try {
-    const raw = localStorage.getItem(CHAT_STORAGE_KEY)
+    const raw = localStorage.getItem(chatStorageKey(user))
     const parsed = raw ? JSON.parse(raw) : []
     return Array.isArray(parsed) ? parsed : []
   } catch {
@@ -27,20 +34,45 @@ export function useChat({ nextId, showToast }) {
   const questionText = ref('')
   const isWaiting = ref(false)
   const requestFailed = ref(false)
+  // 引用弹窗状态（提前声明，供账号切换时重置）
+  const activeCitation = ref(null)
+
+  // 当前账号对应的存储 key，账号切换时更新
+  let storageKey = chatStorageKey(authStore.user.value)
 
   // 初始不写死示例消息；有本地缓存时恢复，欢迎卡片仅在无消息时显示
-  const messages = ref(loadStoredMessages())
+  const messages = ref(loadStoredMessages(authStore.user.value))
   // 聊天记录持久化：刷新后不丢失
   watch(
     messages,
     (value) => {
       try {
-        localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(value))
+        localStorage.setItem(storageKey, JSON.stringify(value))
       } catch {
         // 隐私模式等场景下 localStorage 不可用时静默忽略
       }
     },
     { deep: true }
+  )
+
+  // 账号切换/退出登录：切到对应账号的记录；退出时清掉当前账号的本地缓存
+  watch(
+    () => authStore.user.value?.id ?? authStore.user.value?.username ?? null,
+    (userId, previousUserId) => {
+      const oldKey = storageKey
+      storageKey = chatStorageKey(authStore.user.value)
+      activeCitation.value = null
+      if (userId == null && previousUserId != null) {
+        try {
+          localStorage.removeItem(oldKey)
+        } catch {
+          // 忽略 localStorage 不可用
+        }
+        messages.value = []
+      } else if (userId != null && userId !== previousUserId) {
+        messages.value = loadStoredMessages(authStore.user.value)
+      }
+    }
   )
 
   async function scrollBottom() {
@@ -152,20 +184,16 @@ export function useChat({ nextId, showToast }) {
     handleSend()
   }
 
-  // 清空聊天记录（同时清除持久化缓存）
+  // 清空聊天记录（同时清除当前账号的持久化缓存）
   function clearMessages() {
     messages.value = []
     activeCitation.value = null
     try {
-      localStorage.removeItem(CHAT_STORAGE_KEY)
+      localStorage.removeItem(storageKey)
     } catch {
       // 忽略 localStorage 不可用
     }
   }
-
-  // ===== 引用弹窗状态 =====
-  // 当前点开的引用：{ index, source }，source 为 sources 中对应的条目
-  const activeCitation = ref(null)
 
   // 点击回答里的 [n]：n 从 1 开始，对应 sources[n-1]
   function openCitation(index, msg) {

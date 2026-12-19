@@ -17,10 +17,19 @@ const http = axios.create({
   withCredentials: true,
 })
 
+// 401 统一处理：由应用入口注册，避免 api 层与路由互相依赖
+let unauthorizedHandler = null
+export function registerUnauthorizedHandler(handler) {
+  unauthorizedHandler = typeof handler === 'function' ? handler : null
+}
+
 // 响应拦截：把后端返回的数据直接取出，错误统一抛出
 http.interceptors.response.use(
   (response) => response.data,
-  (error) => Promise.reject(error)
+  (error) => {
+    if (error?.response?.status === 401 && unauthorizedHandler) unauthorizedHandler()
+    return Promise.reject(error)
+  }
 )
 
 /** 是否使用模拟数据（默认 true，无需后端即可运行） */
@@ -39,12 +48,14 @@ export const api = {
   login: (payload) => http.post(AUTH_ENDPOINTS.login, payload),
   logout: () => http.post(AUTH_ENDPOINTS.logout),
   getCurrentUser: () => http.get(AUTH_ENDPOINTS.me),
-  getDocuments: () => http.get('/documents'),
+  getDocuments: (params = {}) => http.get('/documents', { params }),
   uploadDocument: (formData) => http.post('/documents', formData),
   deleteDocument: (id) => http.delete(`/documents/${id}`),
   getDocument: (id, download = false) =>
     http.get(`/documents/${id}`, { params: { download }, responseType: 'blob' }),
-  askQuestion: (question, top_k = 5) => http.post('/chat', { question, top_k }),
+  // 问答耗时可能达到几十秒，单独放宽超时；其他接口仍用全局 15 秒
+  askQuestion: (question, top_k = 5) =>
+    http.post('/chat', { question, top_k }, { timeout: 120000 }),
   checkHealth: () => http.get('/health'),
   getAudits: (params) => http.get('/admin/audits', { params }),
   exportAudits: (params) => http.get('/admin/audits/export', { params, responseType: 'blob' }),
@@ -65,7 +76,7 @@ const MOCK_DOCUMENTS = [
     previewText:
       '员工手册：\n\n1. 报销需要填写申请单；\n2. 票据需要部门负责人审批；\n3. 审批完成后交由财务复核；\n4. 财务复核通过后执行打款。\n\n入职须知：\n- 工作时间为周一至周五 9:00 - 18:00；\n- 请假需提前在系统提交申请。',
     size: 2048,
-    version: 1,
+    version: 2,
     is_current: true,
     created_at: '2026-01-01T09:00:00Z'
   },
@@ -78,6 +89,15 @@ const MOCK_DOCUMENTS = [
     version: 1,
     is_current: true,
     created_at: '2026-01-02T09:00:00Z'
+  },
+  {
+    id: 3,
+    name: '员工手册.pdf',
+    previewText: '员工手册（旧版）：报销需要填写申请单。',
+    size: 1800,
+    version: 1,
+    is_current: false,
+    created_at: '2025-12-01T09:00:00Z'
   }
 ]
 
@@ -114,7 +134,12 @@ export const mock = {
 
   checkHealth: async () => ({ status: 'ok' }),
 
-  getDocuments: async () => MOCK_DOCUMENTS.map((doc) => ({ ...doc })),
+  getDocuments: async (params = {}) => {
+    const docs = params.show_all
+      ? MOCK_DOCUMENTS
+      : MOCK_DOCUMENTS.filter((doc) => doc.is_current !== false)
+    return docs.map((doc) => ({ ...doc }))
+  },
 
   uploadDocument: async (files) =>
     Array.from(files || []).map((file) => {

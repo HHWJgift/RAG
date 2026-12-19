@@ -103,7 +103,7 @@ describe('useKnowledgeBase 业务逻辑', () => {
     store.questionText.value = '持久化测试'
     await store.handleSend()
     await nextTick()
-    const saved = JSON.parse(localStorage.getItem('rag-ui-messages'))
+    const saved = JSON.parse(localStorage.getItem('rag-ui-messages:anonymous'))
     expect(saved.some((m) => m.content === '持久化测试')).toBe(true)
     wrapper.unmount()
 

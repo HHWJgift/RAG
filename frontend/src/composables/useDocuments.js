@@ -36,13 +36,16 @@ export function useDocuments({ showToast, preview }) {
   const docList = ref([])
   const docLoading = ref(false)
   const docError = ref('')
+  // 是否显示历史版本（旧版 is_current=false）
+  const showHistory = ref(false)
 
   // 加载文档列表：mock 模式用内置数据，真实模式请求后端
   async function loadDocuments() {
     docLoading.value = true
     docError.value = ''
+    const params = { show_all: showHistory.value }
     try {
-      docList.value = USE_MOCK ? await mock.getDocuments() : await api.getDocuments()
+      docList.value = USE_MOCK ? await mock.getDocuments(params) : await api.getDocuments(params)
     } catch (err) {
       console.error(err)
       docError.value = extractError(err, '文档加载失败')
@@ -50,6 +53,12 @@ export function useDocuments({ showToast, preview }) {
     } finally {
       docLoading.value = false
     }
+  }
+
+  // 切换“显示历史版本”后重新拉取列表
+  function toggleHistory() {
+    showHistory.value = !showHistory.value
+    return loadDocuments()
   }
 
   const deleteConfirmVisible = ref(false)
@@ -149,6 +158,8 @@ export function useDocuments({ showToast, preview }) {
     docList,
     docLoading,
     docError,
+    showHistory,
+    toggleHistory,
     loadDocuments,
     deleteConfirmVisible,
     toDeleteDoc,
