@@ -38,12 +38,39 @@ def init_postgres() -> None:
                     )
                     cursor.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS owner_id INT")
                     cursor.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS department_id INT")
+                    cursor.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS version INT DEFAULT 1")
+                    cursor.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS checksum VARCHAR(64)")
+                    cursor.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS is_current BOOLEAN DEFAULT TRUE")
+                    cursor.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS superseded_by VARCHAR(36)")
+                    # 确保 users.role 字段可用，并确保测试账号角色正确（users 表由 init.sql 创建）
+                    cursor.execute("SELECT to_regclass('public.users')")
+                    if cursor.fetchone()[0] is not None:
+                        cursor.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS role VARCHAR(50) DEFAULT 'user'")
+                        cursor.execute("UPDATE users SET role = 'admin' WHERE username = 'A_user'")
+                        cursor.execute("UPDATE users SET role = 'user' WHERE username = 'B_user'")
                     cursor.execute(
                         "CREATE TABLE IF NOT EXISTS chat_history ("
                         "id SERIAL PRIMARY KEY, "
                         "question TEXT, "
                         "answer TEXT, "
                         "created_at TIMESTAMP)"
+                    )
+                    cursor.execute(
+                        "CREATE TABLE IF NOT EXISTS audit_logs ("
+                        "id SERIAL PRIMARY KEY, "
+                        "user_id INT, "
+                        "username VARCHAR(64), "
+                        "department_id INT, "
+                        "question TEXT, "
+                        "answer TEXT, "
+                        "recalled_chunks JSONB, "
+                        "filter_condition JSONB, "
+                        "citations JSONB, "
+                        "is_refusal BOOLEAN DEFAULT FALSE, "
+                        "latency_ms INT, "
+                        "model_name VARCHAR(64), "
+                        "config_version VARCHAR(32), "
+                        "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
                     )
                 conn.commit()
             finally:

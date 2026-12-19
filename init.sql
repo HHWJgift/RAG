@@ -33,8 +33,9 @@ INSERT INTO departments (name) VALUES ('A部门'), ('B部门')
 ON CONFLICT (name) DO NOTHING;
 
 -- ===== 测试账号（密码均为 123456，bcrypt 加密；按部门名称关联 department_id） =====
+-- A_user 为管理员（admin，可访问 /api/admin/audits*），B_user 为普通用户（user）
 INSERT INTO users (username, password_hash, department_id, role)
-SELECT 'A_user', '$2b$12$NMKtMrBgbBmUa6SgS0tQd.wGQJ4Pk8figecpm6Oc5iTzQPTvjUffW', d.id, 'user'
+SELECT 'A_user', '$2b$12$NMKtMrBgbBmUa6SgS0tQd.wGQJ4Pk8figecpm6Oc5iTzQPTvjUffW', d.id, 'admin'
 FROM departments d WHERE d.name = 'A部门'
 ON CONFLICT (username) DO NOTHING;
 

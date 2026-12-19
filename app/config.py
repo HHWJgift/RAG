@@ -28,6 +28,7 @@ CORS_ORIGINS = [
     if origin.strip()
 ]
 SESSION_TTL_DAYS = int(os.getenv("SESSION_TTL_DAYS", "7"))
+CONFIG_VERSION = os.getenv("CONFIG_VERSION", "1.0.0")
 
 MINIO_ENDPOINT = os.getenv("MINIO_ENDPOINT", "localhost:9000")
 MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "")
@@ -46,6 +47,10 @@ DB_NAME = os.getenv("DB_NAME") or os.getenv("POSTGRES_DB", "rag")
 CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "800"))
 CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "150"))
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "50"))
+
+# 检索参数：相似度阈值与返回条数上限
+SCORE_THRESHOLD = float(os.getenv("SCORE_THRESHOLD", "0.35"))
+TOP_K = int(os.getenv("TOP_K", "5"))
 
 TEXT_EXTS = {".txt", ".md", ".markdown", ".csv", ".log"}
 ALLOWED_UPLOAD_EXTS = {".pdf", ".docx", ".txt", ".md"}
