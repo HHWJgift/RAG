@@ -19,16 +19,73 @@
           <span>📄 {{ currentDoc.name }}</span>
           <span>预览内容</span>
         </div>
-        <pre>{{ currentDoc.previewText }}</pre>
+        <div v-if="previewAnchor" class="preview-locate">
+          <span class="locate-tag">📍 引用定位</span>
+          <span v-if="anchorChapter">第 {{ anchorChapter }} 章 · </span>
+          <span v-if="anchorPage">第 {{ anchorPage }} 页</span>
+          <span class="locate-frag" v-if="anchorChunk !== '' && anchorChunk != null">（片段 {{ anchorChunk }}）</span>
+        </div>
+        <div v-if="previewLoading" class="preview-state">预览加载中…</div>
+        <div v-else-if="previewError" class="preview-state error">{{ previewError }}</div>
+        <iframe v-else-if="previewUrl" :src="iframeSrc" class="preview-frame" title="文档预览"></iframe>
+        <pre v-else v-html="highlightedContent"></pre>
       </div>
     </div>
   </div>
 </template>
 
 <script setup>
+import { computed } from 'vue'
 import { useKnowledge } from '../composables/useKnowledgeBase'
 
-const { currentDoc, handleDownload, goChat } = useKnowledge()
+const {
+  currentDoc,
+  previewContent,
+  previewUrl,
+  previewLoading,
+  previewError,
+  previewAnchor,
+  handleDownload,
+  goChat
+} = useKnowledge()
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+const anchorChapter = computed(() => previewAnchor.value?.chapter || '')
+const anchorPage = computed(() => {
+  const page = Number(previewAnchor.value?.page)
+  return page > 0 ? page : ''
+})
+const anchorChunk = computed(() => previewAnchor.value?.chunk_index ?? '')
+
+// PDF/图片：用 #page=N 让浏览器跳到引用所在页
+const iframeSrc = computed(() => {
+  const url = previewUrl.value
+  if (!url) return url
+  return anchorPage.value ? `${url}#page=${anchorPage.value}` : url
+})
+
+// 纯文本：把引用片段高亮出来（先整体转义，避免 XSS）
+const highlightedContent = computed(() => {
+  const content = escapeHtml(previewContent.value)
+  const snippet = String(previewAnchor.value?.text || '').trim()
+  if (!snippet) return content
+  const escapedSnippet = escapeHtml(snippet)
+  const index = content.indexOf(escapedSnippet)
+  if (index === -1) return content
+  return (
+    content.slice(0, index) +
+    '<mark class="cite-highlight">' +
+    escapedSnippet +
+    '</mark>' +
+    content.slice(index + escapedSnippet.length)
+  )
+})
 </script>
 
 <style scoped>
@@ -136,6 +193,48 @@ const { currentDoc, handleDownload, goChat } = useKnowledge()
   word-break: break-word;
   font-family: inherit;
   color: #1e293b;
+  margin: 0;
+}
+.preview-locate {
+  padding: 12px 24px;
+  background: #fffbeb;
+  border-bottom: 1px solid #fde68a;
+  font-size: 13px;
+  color: #92400e;
+}
+.locate-tag {
+  display: inline-block;
+  background: #fef3c7;
+  border-radius: 6px;
+  padding: 2px 8px;
+  margin-right: 8px;
+  font-weight: 500;
+}
+.locate-frag {
+  color: #b45309;
+}
+/* v-html 渲染的内容不带 scoped 标记，用 :deep 命中高亮标记 */
+.preview-card :deep(.cite-highlight) {
+  background: #fde68a;
+  color: #78350f;
+  border-radius: 3px;
+  padding: 1px 2px;
+}
+.preview-state {
+  padding: 48px 28px;
+  text-align: center;
+  font-size: 14px;
+  color: #94a3b8;
+}
+.preview-state.error {
+  color: #dc2626;
+}
+.preview-frame {
+  display: block;
+  width: 100%;
+  height: 70vh;
+  border: none;
+  background: #f8fafc;
 }
 
 /* ===== 响应式 ===== */

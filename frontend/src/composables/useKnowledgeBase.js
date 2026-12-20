@@ -31,9 +31,9 @@ export function createKnowledgeBase() {
   }
 
   // ========== 业务模块装配 ==========
-  const preview = usePreview()
+  const preview = usePreview(showToast)
   const chat = useChat({ nextId, showToast })
-  const documents = useDocuments({ nextId, showToast, preview })
+  const documents = useDocuments({ showToast, preview })
 
   const { searchVisible, closeSearch, deleteConfirmVisible, loadDocuments } = documents
 
@@ -67,10 +67,30 @@ export function createKnowledgeBase() {
     showToast(`${name}功能开发中`)
   }
 
+  // ===== 引用定位：从引用来源跳到原文预览 =====
+  function locateCitation() {
+    const citation = chat.activeCitation.value
+    if (!citation) return
+    const source = citation.source || {}
+    const doc = {
+      id: source.document_id,
+      name: source.filename || source.name || '未知文档'
+    }
+    const anchor = {
+      chapter: source.chapter || '',
+      page: source.page || 0,
+      chunk_index: source.chunk_index,
+      text: source.text || ''
+    }
+    chat.closeCitation()
+    preview.openPreview(doc, anchor)
+  }
+
   // ========== 键盘可访问性：Esc 关闭弹窗 ==========
   function onKeydown(e) {
     if (e.key !== 'Escape') return
-    if (deleteConfirmVisible.value) deleteConfirmVisible.value = false
+    if (chat.activeCitation.value) chat.closeCitation()
+    else if (deleteConfirmVisible.value) deleteConfirmVisible.value = false
     else if (searchVisible.value) closeSearch()
     else if (userMenuVisible.value) closeUserMenu()
   }
@@ -82,6 +102,7 @@ export function createKnowledgeBase() {
   })
   onUnmounted(() => {
     document.removeEventListener('keydown', onKeydown)
+    preview.disposePreview()
     if (toastTimer) clearTimeout(toastTimer)
   })
 
@@ -97,6 +118,8 @@ export function createKnowledgeBase() {
     openUserMenu,
     closeUserMenu,
     onUserMenuAction,
+    // 引用定位
+    locateCitation,
     // 提示
     toastText
   }

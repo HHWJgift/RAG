@@ -7,7 +7,7 @@ if (typeof globalThis.localStorage === 'undefined') {
   const memory = new Map()
   globalThis.localStorage = {
     getItem: (key) => (memory.has(key) ? memory.get(key) : null),
-    setItem: (key, value) => memory.set(key, String(value)),
+    setItem: (key, value) => (memory.set(key, String(value))),
     removeItem: (key) => memory.delete(key),
     clear: () => memory.clear(),
   }
@@ -20,17 +20,31 @@ vi.mock('../../api/knowledge', () => ({
     getDocuments: vi.fn(),
     uploadDocument: vi.fn(),
     deleteDocument: vi.fn(),
+    getDocument: vi.fn(),
     askQuestion: vi.fn(),
     checkHealth: vi.fn(),
+    getAudits: vi.fn(),
+    exportAudits: vi.fn(),
+    getAuditDetail: vi.fn(),
   },
   mock: {
     getDocuments: vi.fn(async () => [
-      { id: 1, name: '员工手册.pdf', previewText: '手册正文' },
-      { id: 2, name: '项目规范.pdf', previewText: '规范正文' },
+      { id: 1, name: '员工手册.pdf', previewText: '手册正文', size: 1024, version: 1, is_current: true, created_at: '2026-01-01T00:00:00Z' },
+      { id: 2, name: '项目规范.pdf', previewText: '规范正文', size: 2048, version: 1, is_current: true, created_at: '2026-01-02T00:00:00Z' },
     ]),
+    uploadDocument: vi.fn(async (files) =>
+      Array.from(files).map((file, index) => ({
+        filename: file.name,
+        status: 'ok',
+        document_id: 100 + index,
+        chunks: 1
+      }))
+    ),
+    deleteDocument: vi.fn(async (id) => ({ deleted: id, files: [] })),
+    getDocument: vi.fn(async () => new Blob(['模拟文档内容'], { type: 'text/plain;charset=utf-8' })),
     askQuestion: vi.fn(async () => ({
       answer: '这是回答',
-      sources: ['员工手册.pdf'],
+      sources: [{ name: '员工手册.pdf', document_id: 1, chunk_index: 0, score: 0.9, text: '手册正文' }],
     })),
     nextId: () => 999,
   },
@@ -69,7 +83,7 @@ describe('useKnowledgeBase 业务逻辑', () => {
     expect(store.messages.value).toHaveLength(2)
     expect(store.messages.value[0].role).toBe('user')
     expect(store.messages.value[1].role).toBe('assistant')
-    expect(store.messages.value[1].sources).toEqual(['员工手册.pdf'])
+    expect(store.messages.value[1].sources[0].name).toBe('员工手册.pdf')
   })
 
   it('retrySend 只重发回答，不重复插入用户消息', async () => {
@@ -89,7 +103,7 @@ describe('useKnowledgeBase 业务逻辑', () => {
     store.questionText.value = '持久化测试'
     await store.handleSend()
     await nextTick()
-    const saved = JSON.parse(localStorage.getItem('rag-ui-messages'))
+    const saved = JSON.parse(localStorage.getItem('rag-ui-messages:anonymous'))
     expect(saved.some((m) => m.content === '持久化测试')).toBe(true)
     wrapper.unmount()
 
@@ -105,13 +119,53 @@ describe('useKnowledgeBase 业务逻辑', () => {
     expect(store.formatSources('not-array')).toBe('')
   })
 
-  it('renderMarkdown 转义 HTML 并渲染加粗/列表/引用', () => {
+  it('renderMarkdown 转义 HTML 并渲染加粗/列表/可点击引用', () => {
     const { store } = setupStore()
     const html = store.renderMarkdown('<script>alert(1)</script>\n**重点**\n- 列表项 [1]')
     expect(html).not.toContain('<script>')
     expect(html).toContain('&lt;script&gt;')
     expect(html).toContain('<strong>重点</strong>')
-    expect(html).toContain('<li>列表项 <sup class="cite">[1]</sup></li>')
+    expect(html).toContain(
+      '<li>列表项 <button type="button" class="cite" data-cite="1" aria-label="查看引用 1">[1]</button></li>'
+    )
+  })
+
+  it('onBubbleClick 按 data-cite 打开对应来源，closeCitation 关闭', () => {
+    const { store } = setupStore()
+    const msg = {
+      sources: [
+        { name: 'a.pdf', text: 'A 片段' },
+        { name: 'b.pdf', text: 'B 片段' }
+      ]
+    }
+    const btn = { getAttribute: () => '2', closest: () => btn }
+    store.onBubbleClick({ target: btn }, msg)
+    expect(store.activeCitation.value.index).toBe(2)
+    expect(store.activeCitation.value.source.name).toBe('b.pdf')
+
+    store.closeCitation()
+    expect(store.activeCitation.value).toBeNull()
+  })
+
+  it('locateCitation 切换到预览并带上来源锚点', () => {
+    const { store } = setupStore()
+    store.openCitation(1, {
+      sources: [
+        {
+          document_id: 1,
+          filename: '员工手册.pdf',
+          chapter: '第 2 章',
+          page: 5,
+          chunk_index: 0,
+          text: '原文片段'
+        }
+      ]
+    })
+    store.locateCitation()
+    expect(store.rightView.value).toBe('preview')
+    expect(store.previewAnchor.value.page).toBe(5)
+    expect(store.previewAnchor.value.text).toBe('原文片段')
+    expect(store.activeCitation.value).toBeNull()
   })
 
   it('搜索只有点“搜索”才应用，关闭会重置', async () => {

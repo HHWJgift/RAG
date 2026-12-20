@@ -23,7 +23,12 @@
 
     <div class="split-line"></div>
 
-    <div class="doc-list-title">📂 我的文档</div>
+    <div class="doc-list-title">
+      <span>📂 我的文档</span>
+      <label class="history-toggle" title="显示历史版本">
+        <input type="checkbox" :checked="showHistory" @change="toggleHistory" /> 历史版本
+      </label>
+    </div>
     <div class="sidebar-doc-list">
       <div v-if="docLoading" class="doc-state-tip" role="status">加载中…</div>
       <div v-else-if="docError" class="doc-state-tip error">
@@ -50,6 +55,7 @@
             >
               <span class="doc-icon">📄</span>
               <span class="doc-name-text">{{ doc.name }}</span>
+              <span v-if="doc.is_current === false" class="old-badge">旧版 v{{ doc.version }}</span>
             </div>
             <div class="doc-op">
               <span
@@ -100,10 +106,10 @@
         type="file"
         hidden
         multiple
-        accept=".pdf,.txt,.md,.docx,.pptx"
+        accept=".pdf,.txt,.md,.docx"
         @change="handleFileSelect($event)"
       />
-      <span class="tip">支持 PDF / TXT / MD / DOCX / PPTX · ≤50MB</span>
+      <span class="tip">支持 PDF / TXT / MD / DOCX · ≤50MB</span>
     </div>
 
     <div class="sidebar-user">
@@ -126,6 +132,7 @@
       <template v-if="userMenuVisible">
         <div class="dropdown-backdrop" @click="closeUserMenu"></div>
         <div class="user-dropdown" role="menu">
+          <div class="dropdown-item" role="menuitem" tabindex="0" @click="goAudits" @keydown.enter="goAudits">📋 审计管理</div>
           <div class="dropdown-item" role="menuitem" tabindex="0" @click="onUserMenuAction('个人中心')" @keydown.enter="onUserMenuAction('个人中心')">👤 个人中心</div>
           <div class="dropdown-item" role="menuitem" tabindex="0" @click="onUserMenuAction('设置')" @keydown.enter="onUserMenuAction('设置')">⚙️ 设置</div>
           <div class="dropdown-item danger" role="menuitem" tabindex="0" @click="handleLogout" @keydown.enter="handleLogout">🚪 退出登录</div>
@@ -151,6 +158,8 @@ const {
   filterDocList,
   docLoading,
   docError,
+  showHistory,
+  toggleHistory,
   loadDocuments,
   goChat,
   openPreview,
@@ -163,6 +172,11 @@ const {
   closeUserMenu,
   onUserMenuAction
 } = useKnowledge()
+
+function goAudits() {
+  closeUserMenu()
+  router.push('/admin/audits')
+}
 
 async function handleLogout() {
   closeUserMenu()
@@ -236,6 +250,33 @@ async function handleLogout() {
   color: #64748b;
   padding: 0 8px 10px;
   letter-spacing: 0.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.history-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  letter-spacing: 0;
+  cursor: pointer;
+}
+.history-toggle input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: #4f46e5;
+  cursor: pointer;
+}
+.old-badge {
+  flex-shrink: 0;
+  font-size: 10px;
+  line-height: 1;
+  padding: 3px 5px;
+  border-radius: 5px;
+  color: #b45309;
+  background: #fef3c7;
 }
 .sidebar-doc-list {
   flex: 1;

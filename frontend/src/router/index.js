@@ -16,6 +16,12 @@ const router = createRouter({
       component: () => import('../views/LoginView.vue'),
       meta: { public: true }
     },
+    {
+      path: '/admin/audits',
+      name: 'audits',
+      component: () => import('../views/AuditView.vue'),
+      meta: { requiresAuth: true }
+    },
     { path: '/:pathMatch(.*)*', redirect: '/' }
   ]
 })

@@ -51,7 +51,7 @@
         <div class="msg-avatar" v-if="msg.role === 'assistant'">AI</div>
         <div class="bubble">
           <!-- eslint-disable-next-line vue/no-v-html -- 内容已在 renderMarkdown 中做 HTML 转义 -->
-          <div class="bubble-text" v-html="renderMarkdown(msg.content)"></div>
+          <div class="bubble-text" v-html="renderMarkdown(msg.content)" @click="onBubbleClick($event, msg)"></div>
           <div v-if="msg.sources?.length" class="source-text">
             <span class="source-label">来源</span>
             {{ formatSources(msg.sources) }}
@@ -112,6 +112,7 @@ const {
   openSearch,
   formatSources,
   renderMarkdown,
+  onBubbleClick,
   handleSend,
   retrySend,
   quickAsk,
