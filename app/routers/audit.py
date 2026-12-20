@@ -159,7 +159,7 @@ def export_audits(
         ])
 
     headers = {"Content-Disposition": "attachment; filename=audit_logs.csv"}
-    return StreamingResponse(iter([buffer.getvalue()]), media_type="text/csv", headers=headers)
+    return StreamingResponse(iter(["\ufeff" + buffer.getvalue()]), media_type="text/csv", headers=headers)
 
 
 @router.get("/api/admin/audits/{audit_id}")

@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 import psycopg2.extras
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from minio.error import S3Error
 from qdrant_client.http import models as qm
 
@@ -19,7 +19,7 @@ from app.config import (
     MINIO_BUCKET,
     QDRANT_COLLECTION,
 )
-from app.db import _db_connection, _get_document_department
+from app.db import _db_connection, _get_document_department_info
 from app.security import get_current_user
 from app.services.embedding import embed_texts
 from app.services.parsing import chunk_text, parse_document
@@ -32,6 +32,63 @@ from app.services.versioning import (
 )
 
 router = APIRouter()
+
+
+def _cleanup_single_orphan_document(doc_id: str) -> None:
+    """清理孤儿文档（department_id IS NULL）：Qdrant 向量 + MinIO 文件 + PostgreSQL 记录。"""
+    try:
+        qdrant.delete(
+            collection_name=QDRANT_COLLECTION,
+            points_selector=qm.FilterSelector(
+                filter=qm.Filter(
+                    must=[qm.FieldCondition(key="document_id", match=qm.MatchValue(value=doc_id))]
+                )
+            ),
+            wait=True,
+        )
+        print(f"已清理孤儿文档 Qdrant: {doc_id}")
+    except Exception as exc:
+        print(f"清理孤儿文档 Qdrant 失败: {doc_id}: {exc}")
+
+    try:
+        objects = list(
+            minio_client.list_objects(MINIO_BUCKET, prefix=f"{doc_id}/", recursive=True)
+        )
+        for obj in objects:
+            minio_client.remove_object(MINIO_BUCKET, obj.object_name)
+        print(f"已清理孤儿文档 MinIO: {doc_id}（{len(objects)} 个文件）")
+    except Exception as exc:
+        print(f"清理孤儿文档 MinIO 失败: {doc_id}: {exc}")
+
+    try:
+        conn = _db_connection()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute("DELETE FROM documents WHERE id = %s", (doc_id,))
+            conn.commit()
+        finally:
+            conn.close()
+        print(f"已清理孤儿文档 PostgreSQL: {doc_id}")
+    except Exception as exc:
+        print(f"清理孤儿文档 PostgreSQL 失败: {doc_id}: {exc}")
+
+
+def cleanup_orphan_documents() -> None:
+    """启动时清理所有 department_id IS NULL 的孤儿文档。"""
+    try:
+        conn = _db_connection()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute("SELECT id FROM documents WHERE department_id IS NULL")
+                rows = cursor.fetchall()
+        finally:
+            conn.close()
+    except Exception as exc:
+        print(f"查询孤儿文档失败: {exc}")
+        return
+
+    for row in rows:
+        _cleanup_single_orphan_document(row[0])
 
 
 @router.post("/api/documents")
@@ -190,6 +247,10 @@ def upload_document(
                 "error": str(exc),
             })
 
+    # 全部失败时返回非 2xx，避免前端误判成功；部分失败时保持 200 并在列表中带 error 项
+    if results and not any(item.get("status") == "ok" for item in results):
+        return JSONResponse(status_code=400, content=results)
+
     return results
 
 
@@ -237,8 +298,13 @@ def preview_document(
     download: bool = False,
     current_user: dict = Depends(get_current_user),
 ):
-    doc_department = _get_document_department(doc_id)
-    if doc_department is not None and doc_department != current_user["department_id"]:
+    exists, doc_department = _get_document_department_info(doc_id)
+    if not exists:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    if doc_department is None or doc_department != current_user["department_id"]:
+        if doc_department is None:
+            _cleanup_single_orphan_document(doc_id)
+            raise HTTPException(status_code=403, detail="无权访问该文档")
         raise HTTPException(status_code=403, detail="无权访问其他部门的文档")
 
     try:
@@ -271,8 +337,13 @@ def preview_document(
 
 @router.delete("/api/documents/{doc_id}")
 def delete_document(doc_id: str, current_user: dict = Depends(get_current_user)):
-    doc_department = _get_document_department(doc_id)
-    if doc_department is not None and doc_department != current_user["department_id"]:
+    exists, doc_department = _get_document_department_info(doc_id)
+    if not exists:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    if doc_department is None or doc_department != current_user["department_id"]:
+        if doc_department is None:
+            _cleanup_single_orphan_document(doc_id)
+            raise HTTPException(status_code=403, detail="无权删除该文档")
         raise HTTPException(status_code=403, detail="无权删除其他部门的文档")
 
     # ===== 1. Qdrant：先删向量，失败立即报错（保留 DB 记录便于重试） =====

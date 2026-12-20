@@ -18,10 +18,10 @@ from app.config import (
     OLLAMA_BASE_URL,
     SESSION_TTL_DAYS,
 )
-from app.db import _db_connection, init_postgres
+from app.db import _db_connection, _get_department_name, init_postgres
 from app.routers.audit import router as audit_router
 from app.routers.chat import router as chat_router
-from app.routers.documents import router as documents_router
+from app.routers.documents import cleanup_orphan_documents, router as documents_router
 from app.schemas import LoginRequest
 from app.security import _verify_password, get_current_user
 from app.services.storage import minio_client
@@ -32,6 +32,7 @@ from app.services.vector_store import init_with_retry, qdrant
 async def lifespan(app: FastAPI):
     init_with_retry()
     init_postgres()
+    cleanup_orphan_documents()
     yield
 
 
@@ -168,10 +169,12 @@ def logout(
 
 @app.get("/api/me")
 def me(current_user: dict = Depends(get_current_user)):
+    department_id = current_user["department_id"]
     return {
         "id": current_user["id"],
         "username": current_user["username"],
-        "department_id": current_user["department_id"],
+        "department_id": department_id,
+        "department_name": _get_department_name(department_id),
     }
 
 

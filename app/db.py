@@ -51,10 +51,14 @@ def init_postgres() -> None:
                     cursor.execute(
                         "CREATE TABLE IF NOT EXISTS chat_history ("
                         "id SERIAL PRIMARY KEY, "
+                        "user_id INT, "
+                        "department_id INT, "
                         "question TEXT, "
                         "answer TEXT, "
                         "created_at TIMESTAMP)"
                     )
+                    cursor.execute("ALTER TABLE chat_history ADD COLUMN IF NOT EXISTS user_id INT")
+                    cursor.execute("ALTER TABLE chat_history ADD COLUMN IF NOT EXISTS department_id INT")
                     cursor.execute(
                         "CREATE TABLE IF NOT EXISTS audit_logs ("
                         "id SERIAL PRIMARY KEY, "
@@ -89,6 +93,34 @@ def _get_document_department(doc_id: str):
     try:
         with conn.cursor() as cursor:
             cursor.execute("SELECT department_id FROM documents WHERE id = %s", (doc_id,))
+            row = cursor.fetchone()
+            return row[0] if row else None
+    finally:
+        conn.close()
+
+
+def _get_document_department_info(doc_id: str):
+    """返回 (文档是否存在, department_id)；department_id 可能为 None（历史孤儿数据）。"""
+    conn = _db_connection()
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT department_id FROM documents WHERE id = %s", (doc_id,))
+            row = cursor.fetchone()
+            if row is None:
+                return False, None
+            return True, row[0]
+    finally:
+        conn.close()
+
+
+def _get_department_name(department_id: int | None):
+    """按部门 ID 查询部门名称；无部门或不存在时返回 None。"""
+    if department_id is None:
+        return None
+    conn = _db_connection()
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT name FROM departments WHERE id = %s", (department_id,))
             row = cursor.fetchone()
             return row[0] if row else None
     finally:

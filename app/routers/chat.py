@@ -19,12 +19,21 @@ router = APIRouter()
 REFUSAL_HINTS = (
     "暂未检索到相关内容",
     "未检索到相关内容",
-    "不知道",
+    "知识库中未找到",
+    "未找到相关信息",
+    "无法根据现有资料回答",
+    "无法根据现有资料",
+    "根据现有资料无法回答",
     "无法回答",
     "无法确定",
+    "无法确认",
+    "无法提供",
+    "不知道",
     "资料不足",
     "未找到相关",
     "没有找到相关",
+    "没有相关信息",
+    "未提及",
     "无法从参考资料",
 )
 
@@ -198,9 +207,10 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
         try:
             with conn.cursor() as cursor:
                 cursor.execute(
-                    "INSERT INTO chat_history (question, answer, created_at) "
-                    "VALUES (%s, %s, %s)",
-                    (question, answer, datetime.datetime.now(datetime.timezone.utc)),
+                    "INSERT INTO chat_history (question, answer, user_id, department_id, created_at) "
+                    "VALUES (%s, %s, %s, %s, %s)",
+                    (question, answer, current_user["id"], department_id,
+                     datetime.datetime.now(datetime.timezone.utc)),
                 )
             conn.commit()
         finally:
