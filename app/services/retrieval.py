@@ -104,8 +104,9 @@ def hybrid_search(
     question: str,
     limit: int,
     score_threshold: float,
+    apply_threshold: bool = True,
 ) -> list[dict]:
-    """向量召回 + 关键词召回 → 按 point id 合并去重 → 取最高分排序 → 阈值过滤 → 截断 top_k。"""
+    """向量召回 + 关键词召回 → 按 point id 合并去重 → 取最高分排序 →（可选）阈值过滤 → 截断 top_k。"""
     limit = max(1, int(limit))
     candidates: dict = {}
 
@@ -121,5 +122,8 @@ def hybrid_search(
             existing["source"] = "hybrid"
 
     merged = sorted(candidates.values(), key=lambda item: item["score"], reverse=True)
-    filtered = [hit for hit in merged if hit["score"] >= score_threshold]
-    return filtered[:limit]
+    for hit in merged:
+        hit["below_threshold"] = hit["score"] < score_threshold
+    if apply_threshold:
+        merged = [hit for hit in merged if not hit["below_threshold"]]
+    return merged[:limit]

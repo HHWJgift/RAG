@@ -42,6 +42,7 @@ def init_postgres() -> None:
                     cursor.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS checksum VARCHAR(64)")
                     cursor.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS is_current BOOLEAN DEFAULT TRUE")
                     cursor.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS superseded_by VARCHAR(36)")
+                    cursor.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS injection_suspected BOOLEAN DEFAULT FALSE")
                     # 确保 users.role 字段可用，并确保测试账号角色正确（users 表由 init.sql 创建）
                     cursor.execute("SELECT to_regclass('public.users')")
                     if cursor.fetchone()[0] is not None:
@@ -71,11 +72,13 @@ def init_postgres() -> None:
                         "filter_condition JSONB, "
                         "citations JSONB, "
                         "is_refusal BOOLEAN DEFAULT FALSE, "
+                        "injection_flag BOOLEAN DEFAULT FALSE, "
                         "latency_ms INT, "
                         "model_name VARCHAR(64), "
                         "config_version VARCHAR(32), "
                         "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
                     )
+                    cursor.execute("ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS injection_flag BOOLEAN DEFAULT FALSE")
                 conn.commit()
             finally:
                 conn.close()

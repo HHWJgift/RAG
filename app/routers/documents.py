@@ -22,6 +22,7 @@ from app.config import (
 from app.db import _db_connection, _get_document_department_info
 from app.security import get_current_user
 from app.services.embedding import embed_texts
+from app.services.injection import detect_injection
 from app.services.parsing import chunk_text, parse_document
 from app.services.storage import minio_client
 from app.services.vector_store import qdrant
@@ -157,6 +158,8 @@ def upload_document(
                 chunks = chunk_text(text)
                 if not chunks:
                     raise ValueError("未解析出可用文本")
+                injection_flags = [detect_injection(chunk) for chunk in chunks]
+                document_injection_suspected = any(injection_flags)
                 vectors = embed_texts(chunks)
                 if len(vectors) != len(chunks):
                     raise ValueError("向量数量与切片数量不一致")
@@ -177,6 +180,7 @@ def upload_document(
                             "text": chunk,
                             "object_name": object_name,
                             "created_at": time.time(),
+                            "injection_suspected": injection_flags[index],
                         },
                     )
                     for index, (chunk, vector) in enumerate(zip(chunks, vectors))
@@ -196,10 +200,12 @@ def upload_document(
                         cursor.execute(
                             "INSERT INTO documents "
                             "(id, filename, size, chunk_count, owner_id, department_id, "
-                            "version, checksum, is_current, superseded_by, created_at) "
-                            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                            "version, checksum, is_current, superseded_by, injection_suspected, "
+                            "created_at) "
+                            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                             (doc_id, filename, len(data), len(chunks), owner_id, department_id,
                              version_info["version"], checksum, True, None,
+                             document_injection_suspected,
                              datetime.datetime.now(datetime.timezone.utc)),
                         )
                     conn.commit()
