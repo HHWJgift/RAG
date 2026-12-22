@@ -123,6 +123,8 @@ def login(request: LoginRequest, response: Response):
                 "id": user["id"],
                 "username": user["username"],
                 "department_id": user["department_id"],
+                "department_name": _get_department_name(user["department_id"]) or "",
+                "role": user["role"],
             }
 
             session_id = secrets.token_urlsafe(32)
@@ -175,7 +177,8 @@ def me(current_user: dict = Depends(get_current_user)):
         "id": current_user["id"],
         "username": current_user["username"],
         "department_id": department_id,
-        "department_name": _get_department_name(department_id),
+        "department_name": _get_department_name(department_id) or "",
+        "role": current_user.get("role"),
     }
 
 
