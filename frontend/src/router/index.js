@@ -20,7 +20,25 @@ const router = createRouter({
       path: '/admin/audits',
       name: 'audits',
       component: () => import('../views/AuditView.vue'),
-      meta: { requiresAuth: true }
+      meta: { requiresAuth: true, requiresAdmin: true }
+    },
+    {
+      path: '/admin/documents',
+      name: 'admin-documents',
+      component: () => import('../views/DocumentsAdminView.vue'),
+      meta: { requiresAuth: true, requiresAdmin: true }
+    },
+    {
+      path: '/admin/retrieval',
+      name: 'admin-retrieval',
+      component: () => import('../views/RetrievalDebugView.vue'),
+      meta: { requiresAuth: true, requiresAdmin: true }
+    },
+    {
+      path: '/admin/users',
+      name: 'admin-users',
+      component: () => import('../views/UsersAdminView.vue'),
+      meta: { requiresAuth: true, requiresAdmin: true }
     },
     { path: '/:pathMatch(.*)*', redirect: '/' }
   ]
@@ -36,6 +54,11 @@ export async function authGuard(to) {
 
   if (to.meta?.requiresAuth && !authStore.isLoggedIn.value) {
     return { path: '/login', query: { redirect: to.fullPath } }
+  }
+
+  // 后台路由仅管理员可进，普通用户直接访问会被拦回问答页
+  if (to.meta?.requiresAdmin && !authStore.isAdmin.value) {
+    return { path: '/' }
   }
 
   return true

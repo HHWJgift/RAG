@@ -17,10 +17,14 @@ const http = axios.create({
   withCredentials: true,
 })
 
-// 401 统一处理：由应用入口注册，避免 api 层与路由互相依赖
+// 401 / 403 统一处理：由应用入口注册，避免 api 层与路由互相依赖
 let unauthorizedHandler = null
 export function registerUnauthorizedHandler(handler) {
   unauthorizedHandler = typeof handler === 'function' ? handler : null
+}
+let forbiddenHandler = null
+export function registerForbiddenHandler(handler) {
+  forbiddenHandler = typeof handler === 'function' ? handler : null
 }
 
 // 响应拦截：把后端返回的数据直接取出，错误统一抛出
@@ -28,6 +32,7 @@ http.interceptors.response.use(
   (response) => response.data,
   (error) => {
     if (error?.response?.status === 401 && unauthorizedHandler) unauthorizedHandler()
+    if (error?.response?.status === 403 && forbiddenHandler) forbiddenHandler(error)
     return Promise.reject(error)
   }
 )
@@ -60,6 +65,13 @@ export const api = {
   getAudits: (params) => http.get('/admin/audits', { params }),
   exportAudits: (params) => http.get('/admin/audits/export', { params, responseType: 'blob' }),
   getAuditDetail: (id) => http.get(`/admin/audits/${id}`),
+  // 管理后台（均需管理员权限，普通用户 403）
+  getAdminDocuments: (params = {}) => http.get('/admin/documents', { params }),
+  restoreDocument: (id) => http.post(`/admin/documents/${id}/restore`, {}, { timeout: 120000 }),
+  reindex: (payload = {}) => http.post('/admin/reindex', payload, { timeout: 120000 }),
+  debugRetrieval: (payload) => http.post('/admin/retrieval/debug', payload),
+  getAdminUsers: () => http.get('/admin/users'),
+  updateUser: (id, payload) => http.patch(`/admin/users/${id}`, payload),
 }
 
 // ========== 模拟数据（默认路径，结构与真实接口保持一致） ==========
@@ -67,7 +79,50 @@ export const api = {
 let mockIdSeed = Date.now()
 const nextMockId = () => ++mockIdSeed
 
-const MOCK_USER = { id: 1, username: 'demo', department_id: 1 }
+const MOCK_USER = { id: 1, username: 'demo', department_id: 1, role: 'admin' }
+const MOCK_ADMIN_USER = { id: 1, username: 'A_user', role: 'admin', department_id: 1, department_name: 'A部门' }
+const MOCK_USERS = [
+  { ...MOCK_ADMIN_USER },
+  { id: 2, username: 'B_user', role: 'user', department_id: 2, department_name: 'B部门' }
+]
+
+const MOCK_ADMIN_DOCUMENTS = [
+  {
+    id: 1, filename: '员工手册.pdf', department_id: 1, department_name: 'A部门',
+    owner_id: 1, uploader: 'A_user', version: 2, is_current: true, chunk_count: 12,
+    status: 'indexed', injection_suspected: false, created_at: '2026-01-01T09:00:00Z'
+  },
+  {
+    id: 2, filename: '供应商报价说明.pdf', department_id: 2, department_name: 'B部门',
+    owner_id: 2, uploader: 'B_user', version: 1, is_current: true, chunk_count: 3,
+    status: 'indexed', injection_suspected: true, created_at: '2026-01-02T09:00:00Z'
+  },
+  {
+    id: 3, filename: '项目规范.pdf', department_id: 1, department_name: 'A部门',
+    owner_id: 1, uploader: 'A_user', version: 1, is_current: true, chunk_count: 0,
+    status: 'pending', injection_suspected: false, created_at: '2026-01-03T09:00:00Z'
+  },
+  {
+    id: 4, filename: '员工手册.pdf', department_id: 1, department_name: 'A部门',
+    owner_id: 1, uploader: 'A_user', version: 1, is_current: false, chunk_count: 8,
+    status: 'indexed', injection_suspected: false, created_at: '2025-12-01T09:00:00Z'
+  }
+]
+
+const MOCK_DEBUG_HITS = [
+  {
+    document_id: 1, filename: '员工手册.pdf', chunk_index: 0, chapter: '第 2 章 费用报销',
+    page: 5, score: 0.92, below_threshold: false, injection_suspected: false, source: 'hybrid'
+  },
+  {
+    document_id: 2, filename: '供应商报价说明.pdf', chunk_index: 1, chapter: '',
+    page: 0, score: 0.78, below_threshold: false, injection_suspected: true, source: 'hybrid'
+  },
+  {
+    document_id: 3, filename: '项目规范.pdf', chunk_index: 2, chapter: '',
+    page: 0, score: 0.21, below_threshold: true, injection_suspected: false, source: 'keyword'
+  }
+]
 
 const MOCK_DOCUMENTS = [
   {
@@ -222,6 +277,90 @@ export const mock = {
   getAuditDetail: async (id) => {
     const found = MOCK_AUDITS.find((item) => String(item.id) === String(id))
     return found ? { ...found } : { ...MOCK_AUDITS[0], id: Number(id) }
+  },
+
+  getAdminDocuments: async (params = {}) => {
+    const { department_id = '', keyword = '', page = 1, page_size = 20 } = params
+    const kw = String(keyword).trim().toLowerCase()
+    const filtered = MOCK_ADMIN_DOCUMENTS.filter((doc) => {
+      const matchDept = department_id === '' || String(doc.department_id) === String(department_id)
+      const matchKw = !kw || doc.filename.toLowerCase().includes(kw)
+      return matchDept && matchKw
+    })
+    const start = (Number(page) - 1) * Number(page_size)
+    return {
+      total: filtered.length,
+      page: Number(page),
+      page_size: Number(page_size),
+      items: filtered.slice(start, start + Number(page_size)).map((doc) => ({ ...doc }))
+    }
+  },
+
+  restoreDocument: async (id) => {
+    const doc = MOCK_ADMIN_DOCUMENTS.find((item) => String(item.id) === String(id))
+    if (!doc) throw new Error('文档不存在')
+    // 模拟:同文件名其他版本置为非当前,目标恢复为当前
+    MOCK_ADMIN_DOCUMENTS.filter(
+      (item) => item.filename === doc.filename && String(item.id) !== String(id)
+    ).forEach((item) => {
+      item.is_current = false
+      item.superseded_by = id
+    })
+    doc.is_current = true
+    doc.superseded_by = null
+    return {
+      message: '已恢复为当前版本',
+      document_id: doc.id,
+      filename: doc.filename,
+      department_id: doc.department_id,
+      version: doc.version,
+      is_current: true,
+      superseded_by: null,
+      chunk_count: doc.chunk_count || 3,
+      injection_suspected: !!doc.injection_suspected
+    }
+  },
+
+  reindex: async (payload = {}) => {
+    const target = payload?.document_id
+      ? MOCK_ADMIN_DOCUMENTS.filter((doc) => String(doc.id) === String(payload.document_id))
+      : MOCK_ADMIN_DOCUMENTS.filter((doc) => doc.is_current)
+    const results = target.map((doc) => ({
+      document_id: doc.id,
+      filename: doc.filename,
+      status: 'ok',
+      chunks: doc.chunk_count || 3,
+      injection_suspected: !!doc.injection_suspected
+    }))
+    return {
+      total: results.length,
+      success: results.length,
+      failed: 0,
+      results
+    }
+  },
+
+  debugRetrieval: async (payload = {}) => {
+    const top_k = Math.max(1, Math.min(Number(payload?.top_k) || 5, 20))
+    return {
+      question: String(payload?.question || '').trim(),
+      top_k,
+      score_threshold: 0.35,
+      hits: MOCK_DEBUG_HITS.slice(0, top_k).map((hit) => ({ ...hit }))
+    }
+  },
+
+  getAdminUsers: async () => ({ total: MOCK_USERS.length, items: MOCK_USERS.map((u) => ({ ...u })) }),
+
+  updateUser: async (id, payload = {}) => {
+    const found = MOCK_USERS.find((u) => String(u.id) === String(id))
+    if (!found) throw new Error('用户不存在')
+    if (payload.role !== undefined) found.role = payload.role
+    if (payload.department_id !== undefined) {
+      found.department_id = payload.department_id
+      found.department_name = found.department_id === 1 ? 'A部门' : 'B部门'
+    }
+    return { message: '更新成功', user: { ...found } }
   },
 
   nextId: nextMockId,

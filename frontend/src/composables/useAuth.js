@@ -10,6 +10,7 @@ const error = ref('')
 let initPromise = null
 
 const isLoggedIn = computed(() => !!user.value)
+const isAdmin = computed(() => user.value?.role === 'admin')
 
 function readMockSession() {
   try {
@@ -47,7 +48,9 @@ function normalizeUser(data) {
     department_id: departmentId,
     department:
       raw.department ?? raw.dept ?? raw.departmentName ??
-      (departmentId != null ? String(departmentId) : '')
+      (departmentId != null ? String(departmentId) : ''),
+    // 仅在后端返回角色时带上，兼容未返回 role 的旧接口与现有测试
+    ...(raw.role != null ? { role: raw.role } : {})
   }
 }
 
@@ -127,6 +130,7 @@ function resetAuthState() {
 export const authStore = {
   user,
   isLoggedIn,
+  isAdmin,
   checking,
   loading,
   error,
