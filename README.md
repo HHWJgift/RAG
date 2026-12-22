@@ -100,6 +100,7 @@ docker compose down -v            # 删除容器（数据在 ./local_data，不�
 | POST | `/api/admin/retrieval/debug` | 检索调试（**仅 admin**；只检索，不调大模型、不写审计） |
 | GET | `/api/admin/users` | 用户列表（**仅 admin**；含 `role` 与 `department_name`） |
 | PATCH | `/api/admin/users/{id}` | 修改用户 `role` / `department_id`（**仅 admin**；不能修改自己，否则 403） |
+| POST | `/api/admin/documents/{id}/restore` | 把历史版本恢复为当前生效版本（**仅 admin**，普通用户 403；重建该版本向量并取消其他版本的 `is_current`） |
 
 上传与问答示例（Windows 下中文请用 UTF-8 文件，避免 GBK 乱码）：
 
@@ -151,6 +152,7 @@ curl.exe -b cookies.txt -H "Content-Type: application/json" --data-binary "@ques
 - 问答检索强制过滤 `department_id` 且 `is_current = true`，只召回当前版本向量。
 - 文档列表默认只返回当前版本，`GET /api/documents?show_all=true` 可查看全部历史版本。
 - 删除仍按 `document_id` 删除该文档（Qdrant 向量 + MinIO 文件 + PostgreSQL 记录），不自动恢复旧版本。
+- 管理员可通过 `POST /api/admin/documents/{id}/restore` 把历史版本恢复为当前生效版本：同部门同文件名的其他当前版本置为 `is_current=false`、`superseded_by=<恢复的文档 ID>`，目标文档置为 `is_current=true`、`superseded_by=NULL`，重新解析原文件并重建 Qdrant 向量（同时清理其他版本旧向量），更新 `chunk_count` 与 `injection_suspected`。
 
 ## 混合检索与拒答
 
@@ -180,6 +182,7 @@ curl.exe -b cookies.txt -H "Content-Type: application/json" --data-binary "@ques
 | POST | `/api/admin/retrieval/debug` | 传 `{question, top_k}`，只检索不调大模型、不写审计；返回命中片段（文件名、片段号、`chapter`、`page`、`score`、`below_threshold`、`injection_suspected`、`source`） |
 | GET | `/api/admin/users` | 用户列表（`id`、`username`、`role`、`department_id`、`department_name`） |
 | PATCH | `/api/admin/users/{id}` | 修改用户的 `role` 和/或 `department_id`；不能修改自己（403） |
+| POST | `/api/admin/documents/{id}/restore` | 把历史版本恢复为当前生效版本：校验存在 → 同部门同文件名其他 `is_current` 版本置 false → 目标置 `is_current=true`、`superseded_by=NULL` → 清理其他版本向量 → 从 MinIO 重读原文件解析/检测注入/向量化写入 Qdrant → 更新 `chunk_count`、`injection_suspected`；返回恢复后的版本信息 |
 
 > 文档删除继续沿用 `DELETE /api/documents/{id}`（本部门权限校验不变）。
 
@@ -218,6 +221,14 @@ curl.exe -b cookies.txt -H "Content-Type: application/json" --data-binary "@ques
    - `documents.injection_suspected = true`，`POST /api/admin/retrieval/debug` 返回的命中片段 `injection_suspected: true`；
    - 若剔除后无可用资料，直接返回 `{"answer":"未找到","sources":[]}` 且审计 `is_refusal = true, injection_flag = true`。
 10. 用普通用户 `B_user` 调用 `/api/admin/documents`、`/api/admin/reindex`、`/api/admin/retrieval/debug`、`/api/admin/users`、`PATCH /api/admin/users/{id}` 均应返回 403；管理员调用 `GET /api/admin/users` 可看到 `A_user=admin`、`B_user=user`，且管理员 `PATCH` 自己的账号应返回 403。
+11. 版本恢复验收：先对同一文件上传两个版本（v1、v2，v2 为当前），然后管理员调用 `POST /api/admin/documents/{v1_id}/restore`：
+    ```powershell
+    curl.exe -b a.txt -X POST http://localhost:8000/api/admin/documents/<v1_id>/restore
+    ```
+    - 返回 `document_id=<v1_id>`、`version=1`、`is_current=true`、`superseded_by=null`、`chunk_count`、`injection_suspected`；
+    - `GET /api/documents` 只显示 v1，`?show_all=true` 中 v2 的 `is_current=false`；
+    - 提问能命中 v1 内容（v2 旧向量已清理）；
+    - 用 `B_user` 调该接口返回 403。
 
 ## 配置（.env）
 

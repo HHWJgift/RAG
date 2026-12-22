@@ -110,7 +110,11 @@ def _get_document_for_reindex(doc_id: str):
         conn.close()
 
 
-def _reindex_document(doc: dict) -> dict:
+def _reindex_document(
+    doc: dict,
+    is_current_override: bool | None = None,
+    extra_delete_doc_ids: list[str] | None = None,
+) -> dict:
     doc_id = doc["id"]
     try:
         objects = list(
@@ -146,17 +150,26 @@ def _reindex_document(doc: dict) -> dict:
 
     department_id = doc.get("department_id")
     version = doc.get("version") or 1
-    is_current = bool(doc.get("is_current"))
+    is_current = bool(doc.get("is_current")) if is_current_override is None else is_current_override
 
-    qdrant.delete(
-        collection_name=QDRANT_COLLECTION,
-        points_selector=qm.FilterSelector(
-            filter=qm.Filter(
-                must=[qm.FieldCondition(key="document_id", match=qm.MatchValue(value=doc_id))]
-            )
-        ),
-        wait=True,
-    )
+    delete_ids = [doc_id] + [
+        other_id for other_id in (extra_delete_doc_ids or []) if other_id != doc_id
+    ]
+    for target_doc_id in delete_ids:
+        qdrant.delete(
+            collection_name=QDRANT_COLLECTION,
+            points_selector=qm.FilterSelector(
+                filter=qm.Filter(
+                    must=[
+                        qm.FieldCondition(
+                            key="document_id",
+                            match=qm.MatchValue(value=target_doc_id),
+                        )
+                    ]
+                )
+            ),
+            wait=True,
+        )
     points = [
         qm.PointStruct(
             id=str(uuid.uuid4()),
@@ -241,6 +254,72 @@ def admin_reindex(
             })
 
     return {"total": len(docs), "success": success, "failed": failed, "results": results}
+
+
+@router.post("/api/admin/documents/{doc_id}/restore")
+def admin_restore_document(doc_id: str, _admin: dict = Depends(require_admin)):
+    doc = _get_document_for_reindex(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="文档不存在")
+
+    department_id = doc.get("department_id")
+    if department_id is None:
+        raise HTTPException(status_code=400, detail="该文档未归属部门，无法恢复")
+
+    filename = doc["filename"]
+
+    # 同部门同文件名的其他版本
+    conn = _db_connection()
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT id FROM documents "
+                "WHERE department_id = %s AND filename = %s AND id <> %s",
+                (department_id, filename, doc_id),
+            )
+            other_doc_ids = [row[0] for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+    # 从 MinIO 读取该版本原文件，重新解析、检测注入、向量化；
+    # 并清理该文件名其他版本及自身的旧向量后写入 Qdrant（is_current=true）
+    try:
+        result = _reindex_document(
+            doc,
+            is_current_override=True,
+            extra_delete_doc_ids=other_doc_ids,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"恢复失败: {exc}")
+
+    # 版本状态切换：其他当前版本置为非当前，目标文档恢复为当前版本
+    conn = _db_connection()
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "UPDATE documents SET is_current = FALSE, superseded_by = %s "
+                "WHERE department_id = %s AND filename = %s AND id <> %s AND is_current = TRUE",
+                (doc_id, department_id, filename, doc_id),
+            )
+            cursor.execute(
+                "UPDATE documents SET is_current = TRUE, superseded_by = NULL WHERE id = %s",
+                (doc_id,),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    return {
+        "message": "已恢复为当前版本",
+        "document_id": doc_id,
+        "filename": filename,
+        "department_id": department_id,
+        "version": doc.get("version"),
+        "is_current": True,
+        "superseded_by": None,
+        "chunk_count": result.get("chunks"),
+        "injection_suspected": result.get("injection_suspected"),
+    }
 
 
 @router.post("/api/admin/retrieval/debug")
