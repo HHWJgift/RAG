@@ -67,6 +67,7 @@ export const api = {
   getAuditDetail: (id) => http.get(`/admin/audits/${id}`),
   // 管理后台（均需管理员权限，普通用户 403）
   getAdminDocuments: (params = {}) => http.get('/admin/documents', { params }),
+  restoreDocument: (id) => http.post(`/admin/documents/${id}/restore`, {}, { timeout: 120000 }),
   reindex: (payload = {}) => http.post('/admin/reindex', payload, { timeout: 120000 }),
   debugRetrieval: (payload) => http.post('/admin/retrieval/debug', payload),
   getAdminUsers: () => http.get('/admin/users'),
@@ -100,6 +101,11 @@ const MOCK_ADMIN_DOCUMENTS = [
     id: 3, filename: '项目规范.pdf', department_id: 1, department_name: 'A部门',
     owner_id: 1, uploader: 'A_user', version: 1, is_current: true, chunk_count: 0,
     status: 'pending', injection_suspected: false, created_at: '2026-01-03T09:00:00Z'
+  },
+  {
+    id: 4, filename: '员工手册.pdf', department_id: 1, department_name: 'A部门',
+    owner_id: 1, uploader: 'A_user', version: 1, is_current: false, chunk_count: 8,
+    status: 'indexed', injection_suspected: false, created_at: '2025-12-01T09:00:00Z'
   }
 ]
 
@@ -287,6 +293,31 @@ export const mock = {
       page: Number(page),
       page_size: Number(page_size),
       items: filtered.slice(start, start + Number(page_size)).map((doc) => ({ ...doc }))
+    }
+  },
+
+  restoreDocument: async (id) => {
+    const doc = MOCK_ADMIN_DOCUMENTS.find((item) => String(item.id) === String(id))
+    if (!doc) throw new Error('文档不存在')
+    // 模拟:同文件名其他版本置为非当前,目标恢复为当前
+    MOCK_ADMIN_DOCUMENTS.filter(
+      (item) => item.filename === doc.filename && String(item.id) !== String(id)
+    ).forEach((item) => {
+      item.is_current = false
+      item.superseded_by = id
+    })
+    doc.is_current = true
+    doc.superseded_by = null
+    return {
+      message: '已恢复为当前版本',
+      document_id: doc.id,
+      filename: doc.filename,
+      department_id: doc.department_id,
+      version: doc.version,
+      is_current: true,
+      superseded_by: null,
+      chunk_count: doc.chunk_count || 3,
+      injection_suspected: !!doc.injection_suspected
     }
   },
 

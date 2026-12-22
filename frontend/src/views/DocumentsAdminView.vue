@@ -60,10 +60,18 @@
               <td>
                 <button
                   class="link-btn"
-                  :disabled="reindexing"
+                  :disabled="reindexing || restoring"
                   @click="reindex(item.id)"
                 >
                   重建索引
+                </button>
+                <button
+                  v-if="!item.is_current"
+                  class="link-btn"
+                  :disabled="restoring"
+                  @click="restore(item)"
+                >
+                  {{ restoring && restoringId === item.id ? '恢复中…' : '恢复为当前版本' }}
                 </button>
               </td>
             </tr>
@@ -83,7 +91,7 @@
 
     <div v-if="reindexResult" class="result-card">
       <div class="detail-head">
-        <h2>重建索引结果</h2>
+        <h2>{{ reindexResult.title || '重建索引结果' }}</h2>
         <button class="link-btn" @click="reindexResult = null">关闭</button>
       </div>
       <p>共 {{ reindexResult.total }} 份，成功 {{ reindexResult.success }} 份，失败 {{ reindexResult.failed }} 份</p>
@@ -107,6 +115,8 @@ const data = reactive({ total: 0, page: 1, page_size: 20, items: [] })
 const error = ref('')
 const loading = ref(false)
 const reindexing = ref(false)
+const restoring = ref(false)
+const restoringId = ref(null)
 const reindexResult = ref(null)
 
 const totalPages = computed(() => Math.max(1, Math.ceil(data.total / data.page_size)))
@@ -155,6 +165,35 @@ async function reindex(documentId) {
     error.value = getErrorMessage(err, '重建索引失败')
   } finally {
     reindexing.value = false
+  }
+}
+
+async function restore(item) {
+  restoring.value = true
+  restoringId.value = item.id
+  error.value = ''
+  try {
+    const res = USE_MOCK
+      ? await mock.restoreDocument(item.id)
+      : await api.restoreDocument(item.id)
+    reindexResult.value = {
+      title: '恢复结果',
+      total: 1,
+      success: 1,
+      failed: 0,
+      results: [{
+        filename: res.filename || item.filename,
+        status: 'ok',
+        chunks: res.chunk_count ?? 0,
+        injection_suspected: !!res.injection_suspected
+      }]
+    }
+    await loadDocuments()
+  } catch (err) {
+    error.value = getErrorMessage(err, '恢复失败')
+  } finally {
+    restoring.value = false
+    restoringId.value = null
   }
 }
 
