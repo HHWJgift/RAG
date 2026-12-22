@@ -5,9 +5,12 @@
         <h1>审计管理</h1>
         <p>问答记录查询与导出</p>
       </div>
-      <button class="back-btn" @click="goBack">← 返回问答</button>
     </header>
 
+    <AdminNav />
+
+    <div v-if="!isAdmin" class="audit-error">无管理员权限，无法查看审计记录</div>
+    <template v-else>
     <form class="filters" @submit.prevent="loadAudits">
       <input v-model="filters.username" type="text" placeholder="用户名" aria-label="用户名" />
       <input
@@ -32,6 +35,8 @@
               <th>部门 ID</th>
               <th>问题</th>
               <th>回答</th>
+              <th>拒答</th>
+              <th>注入标记</th>
               <th>时间</th>
               <th>操作</th>
             </tr>
@@ -43,11 +48,16 @@
               <td>{{ item.department_id }}</td>
               <td class="ellipsis" :title="item.question">{{ item.question }}</td>
               <td class="ellipsis" :title="item.answer">{{ item.answer }}</td>
+              <td>{{ item.is_refusal ? '是' : '否' }}</td>
+              <td>
+                <span v-if="item.injection_flag" class="badge warn">可疑</span>
+                <span v-else class="badge ok">正常</span>
+              </td>
               <td>{{ item.created_at }}</td>
               <td><button class="link-btn" @click="viewDetail(item.id)">详情</button></td>
             </tr>
             <tr v-if="data.items.length === 0">
-              <td colspan="7" class="empty">暂无审计记录</td>
+              <td colspan="9" class="empty">暂无审计记录</td>
             </tr>
           </tbody>
         </table>
@@ -68,23 +78,39 @@
       <p><strong>用户：</strong>{{ detail.username }}（部门 {{ detail.department_id }}）</p>
       <p><strong>问题：</strong>{{ detail.question }}</p>
       <p><strong>回答：</strong>{{ detail.answer }}</p>
+      <p><strong>是否拒答：</strong>{{ detail.is_refusal ? '是' : '否' }}</p>
+      <p>
+        <strong>注入标记：</strong>
+        <span v-if="detail.injection_flag" class="badge warn">可疑（injection_flag=true）</span>
+        <span v-else class="badge ok">正常</span>
+      </p>
       <p><strong>时间：</strong>{{ detail.created_at }}</p>
+      <div v-if="detail.recalled_chunks?.length" class="chunks">
+        <strong>召回片段：</strong>
+        <div v-for="(chunk, i) in detail.recalled_chunks" :key="i" class="chunk-item">
+          <span class="chunk-file">{{ chunk.filename || '—' }}</span>
+          <span>片段 {{ chunk.chunk_index }}</span>
+          <span>分数 {{ formatScore(chunk.score) }}</span>
+          <span v-if="chunk.injection_suspected" class="badge warn">可疑</span>
+          <span class="chunk-text">{{ chunk.text }}</span>
+        </div>
+      </div>
     </div>
+    </template>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
-import { api, mock, USE_MOCK } from '../api/knowledge'
+import AdminNav from '../components/AdminNav.vue'
+import { api, getErrorMessage, mock, USE_MOCK } from '../api/knowledge'
+import { useAuth } from '../composables/useAuth'
 
-function extractError(err, fallback) {
-  const data = err?.response?.data
-  if (typeof data === 'string') return data
-  return data?.detail || data?.message || err?.message || fallback
+const { isAdmin } = useAuth()
+
+function formatScore(score) {
+  return typeof score === 'number' ? score.toFixed(4) : '—'
 }
-
-const router = useRouter()
 const filters = reactive({ username: '', department_id: '', page: 1, page_size: 20 })
 const data = reactive({ total: 0, page: 1, page_size: 20, items: [] })
 const detail = ref(null)
@@ -116,7 +142,7 @@ async function loadAudits() {
     data.items = res.items ?? []
   } catch (err) {
     console.error(err)
-    error.value = extractError(err, '审计列表加载失败')
+    error.value = getErrorMessage(err, '审计列表加载失败')
   } finally {
     loading.value = false
   }
@@ -128,7 +154,7 @@ async function viewDetail(id) {
     detail.value = USE_MOCK ? await mock.getAuditDetail(id) : await api.getAuditDetail(id)
   } catch (err) {
     console.error(err)
-    error.value = extractError(err, '审计详情加载失败')
+    error.value = getErrorMessage(err, '审计详情加载失败')
   }
 }
 
@@ -148,7 +174,7 @@ async function exportCsv() {
     URL.revokeObjectURL(tempUrl)
   } catch (err) {
     console.error(err)
-    error.value = extractError(err, '审计导出失败')
+    error.value = getErrorMessage(err, '审计导出失败')
   }
 }
 
@@ -157,11 +183,9 @@ function changePage(delta) {
   loadAudits()
 }
 
-function goBack() {
-  router.push('/')
-}
-
-onMounted(loadAudits)
+onMounted(() => {
+  if (isAdmin.value) loadAudits()
+})
 </script>
 
 <style scoped>
@@ -305,6 +329,45 @@ th {
 .detail-head h2 {
   font-size: 16px;
   margin: 0 0 12px;
+}
+.badge {
+  display: inline-block;
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 7px;
+  border-radius: 6px;
+}
+.badge.warn {
+  color: #b45309;
+  background: #fef3c7;
+}
+.badge.ok {
+  color: #047857;
+  background: #d1fae5;
+}
+.chunks {
+  margin-top: 12px;
+}
+.chunk-item {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-top: 6px;
+  border-radius: 8px;
+  background: #f8fafc;
+  font-size: 12px;
+  color: #64748b;
+}
+.chunk-file {
+  color: #334155;
+  font-weight: 600;
+}
+.chunk-text {
+  flex: 1;
+  min-width: 200px;
+  color: #475569;
 }
 @media (max-width: 700px) {
   .audit-page {

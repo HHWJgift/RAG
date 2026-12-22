@@ -1,0 +1,150 @@
+<template>
+  <div class="admin-page">
+    <header class="admin-header">
+      <div>
+        <h1>测试提问看召回</h1>
+        <p>只检索命中片段，不调用大模型、不产生问答记录</p>
+      </div>
+    </header>
+
+    <AdminNav />
+
+    <form class="filters" @submit.prevent="runDebug">
+      <input
+        v-model="question"
+        type="text"
+        class="question-input"
+        placeholder="输入要测试的问题"
+        aria-label="问题"
+      />
+      <label class="topk-label">
+        top_k
+        <input v-model.number="topK" type="number" min="1" max="20" aria-label="top_k" />
+      </label>
+      <button type="submit" class="primary-btn" :disabled="loading">
+        {{ loading ? '检索中…' : '测试检索' }}
+      </button>
+    </form>
+
+    <div v-if="error" class="admin-error">{{ error }}</div>
+    <div v-else-if="loading" class="admin-state">检索中…</div>
+    <template v-else-if="result">
+      <div class="meta">
+        问题：{{ result.question }} · top_k={{ result.top_k }} · 阈值={{ result.score_threshold }}
+        · 命中 {{ result.hits.length }} 个片段
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>文件名</th>
+              <th>片段号</th>
+              <th>页码 / 章节</th>
+              <th>分数</th>
+              <th>低于阈值</th>
+              <th>可疑</th>
+              <th>检索来源</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(hit, i) in result.hits" :key="i">
+              <td class="ellipsis" :title="hit.filename">{{ hit.filename || '—' }}</td>
+              <td>{{ hit.chunk_index }}</td>
+              <td>{{ formatLocation(hit) }}</td>
+              <td>{{ formatScore(hit.score) }}</td>
+              <td>
+                <span v-if="hit.below_threshold" class="badge warn">低于阈值</span>
+                <span v-else class="badge ok">达标</span>
+              </td>
+              <td>
+                <span v-if="hit.injection_suspected" class="badge warn">可疑</span>
+                <span v-else class="badge ok">正常</span>
+              </td>
+              <td>{{ hit.source || '—' }}</td>
+            </tr>
+            <tr v-if="result.hits.length === 0">
+              <td colspan="7" class="empty">未命中任何片段</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </template>
+    <div v-else class="admin-state">输入问题并点击「测试检索」查看召回明细</div>
+  </div>
+</template>
+
+<script setup>
+import { onMounted, ref } from 'vue'
+import AdminNav from '../components/AdminNav.vue'
+import { api, getErrorMessage, mock, USE_MOCK } from '../api/knowledge'
+
+const question = ref('')
+const topK = ref(5)
+const result = ref(null)
+const error = ref('')
+const loading = ref(false)
+
+function formatScore(score) {
+  return typeof score === 'number' ? score.toFixed(4) : '—'
+}
+
+function formatLocation(hit) {
+  const parts = []
+  if (hit.page) parts.push(`第 ${hit.page} 页`)
+  if (hit.chapter) parts.push(hit.chapter)
+  return parts.length ? parts.join(' · ') : '—'
+}
+
+async function runDebug() {
+  if (!question.value.trim()) {
+    error.value = '请输入问题'
+    return
+  }
+  loading.value = true
+  error.value = ''
+  try {
+    const payload = { question: question.value.trim(), top_k: topK.value }
+    result.value = USE_MOCK
+      ? await mock.debugRetrieval(payload)
+      : await api.debugRetrieval(payload)
+  } catch (err) {
+    result.value = null
+    error.value = getErrorMessage(err, '检索调试失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(() => {
+  if (question.value.trim()) runDebug()
+})
+</script>
+
+<style src="./admin-shared.css"></style>
+
+<style scoped>
+.question-input {
+  flex: 1;
+  min-width: 220px;
+}
+.topk-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #64748b;
+}
+.topk-label input {
+  width: 72px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 9px 10px;
+  font-size: 14px;
+  background: #fff;
+}
+.meta {
+  margin-bottom: 14px;
+  font-size: 13px;
+  color: #475569;
+}
+</style>

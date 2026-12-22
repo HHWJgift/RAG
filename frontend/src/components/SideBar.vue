@@ -132,7 +132,11 @@
       <template v-if="userMenuVisible">
         <div class="dropdown-backdrop" @click="closeUserMenu"></div>
         <div class="user-dropdown" role="menu">
-          <div class="dropdown-item" role="menuitem" tabindex="0" @click="goAudits" @keydown.enter="goAudits">📋 审计管理</div>
+          <template v-if="isAdmin">
+            <div class="dropdown-item" role="menuitem" tabindex="0" @click="goAdmin('audits')" @keydown.enter="goAdmin('audits')">📋 审计管理</div>
+            <div class="dropdown-item" role="menuitem" tabindex="0" @click="goAdmin('documents')" @keydown.enter="goAdmin('documents')">🛠 管理后台</div>
+            <div class="dropdown-sep"></div>
+          </template>
           <div class="dropdown-item" role="menuitem" tabindex="0" @click="onUserMenuAction('个人中心')" @keydown.enter="onUserMenuAction('个人中心')">👤 个人中心</div>
           <div class="dropdown-item" role="menuitem" tabindex="0" @click="onUserMenuAction('设置')" @keydown.enter="onUserMenuAction('设置')">⚙️ 设置</div>
           <div class="dropdown-item danger" role="menuitem" tabindex="0" @click="handleLogout" @keydown.enter="handleLogout">🚪 退出登录</div>
@@ -148,7 +152,7 @@ import { useKnowledge } from '../composables/useKnowledgeBase'
 import { useAuth } from '../composables/useAuth'
 
 const router = useRouter()
-const { logout, user } = useAuth()
+const { logout, user, isAdmin } = useAuth()
 
 // 侧边栏用到的状态和文件输入框引用都来自共享仓库
 const {
@@ -173,9 +177,14 @@ const {
   onUserMenuAction
 } = useKnowledge()
 
-function goAudits() {
+const ADMIN_ROUTES = {
+  audits: '/admin/audits',
+  documents: '/admin/documents'
+}
+
+function goAdmin(section) {
   closeUserMenu()
-  router.push('/admin/audits')
+  router.push(ADMIN_ROUTES[section] || '/admin/documents')
 }
 
 async function handleLogout() {
@@ -485,6 +494,11 @@ async function handleLogout() {
 }
 .dropdown-item.danger {
   color: #dc2626;
+}
+.dropdown-sep {
+  height: 1px;
+  background: #eef1f6;
+  margin: 4px 0;
 }
 .dropdown-backdrop {
   position: fixed;
