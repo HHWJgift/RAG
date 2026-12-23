@@ -47,7 +47,7 @@ function normalizeUser(data) {
     username: raw.username ?? raw.userName ?? raw.name ?? '',
     department_id: departmentId,
     department:
-      raw.department ?? raw.dept ?? raw.departmentName ??
+      raw.department ?? raw.dept ?? raw.departmentName ?? raw.department_name ??
       (departmentId != null ? String(departmentId) : ''),
     // 仅在后端返回角色时带上，兼容未返回 role 的旧接口与现有测试
     ...(raw.role != null ? { role: raw.role } : {})

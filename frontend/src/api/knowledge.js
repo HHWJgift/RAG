@@ -79,7 +79,7 @@ export const api = {
 let mockIdSeed = Date.now()
 const nextMockId = () => ++mockIdSeed
 
-const MOCK_USER = { id: 1, username: 'demo', department_id: 1, role: 'admin' }
+const MOCK_USER = { id: 1, username: 'demo', department_id: 1, department_name: 'A部门', role: 'admin' }
 const MOCK_ADMIN_USER = { id: 1, username: 'A_user', role: 'admin', department_id: 1, department_name: 'A部门' }
 const MOCK_USERS = [
   { ...MOCK_ADMIN_USER },

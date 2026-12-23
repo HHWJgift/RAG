@@ -110,6 +110,40 @@ describe('useAuth 登录状态', () => {
     })
   })
 
+  it('真实模式登录会识别 department_name 和 role 字段', async () => {
+    mockState.useMock = false
+    apiMock.login.mockResolvedValueOnce({
+      message: '登录成功',
+      user: { id: 1, username: 'A_user', department_id: 1, department_name: 'A部门', role: 'admin' }
+    })
+    const ok = await authStore.login({ username: 'A_user', password: 'x' })
+    expect(ok).toBe(true)
+    expect(authStore.user.value).toEqual({
+      id: 1,
+      username: 'A_user',
+      department_id: 1,
+      department: 'A部门',
+      role: 'admin'
+    })
+    expect(authStore.isAdmin.value).toBe(true)
+  })
+
+  it('真实模式会话检查会识别 department_name 和 role 字段', async () => {
+    mockState.useMock = false
+    apiMock.getCurrentUser.mockResolvedValueOnce({
+      id: 1, username: 'A_user', department_id: 1, department_name: 'A部门', role: 'admin'
+    })
+    await authStore.checkSession()
+    expect(authStore.user.value).toEqual({
+      id: 1,
+      username: 'A_user',
+      department_id: 1,
+      department: 'A部门',
+      role: 'admin'
+    })
+    expect(authStore.isAdmin.value).toBe(true)
+  })
+
   it('真实模式登录失败会保存错误提示', async () => {
     mockState.useMock = false
     apiMock.login.mockRejectedValueOnce({ response: { data: { detail: '密码错误' } } })
