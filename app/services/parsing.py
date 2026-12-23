@@ -11,6 +11,7 @@ from app.config import (
     CHUNK_OVERLAP,
     CHUNK_SIZE,
     GLM_BASE_URL,
+    GLM_OCR_MODEL,
     OCR_MIME_TYPES,
     TEXT_EXTS,
     ZHIPU_API_KEY,
@@ -25,7 +26,7 @@ def _parse_with_glm_ocr(data: bytes, ext: str) -> str:
     base64_str = base64.b64encode(data).decode("utf-8")
     mime = OCR_MIME_TYPES.get(ext, "image/jpeg")
     payload = {
-        "model": "glm-4.6v-flash",
+        "model": GLM_OCR_MODEL,
         "messages": [
             {
                 "role": "user",

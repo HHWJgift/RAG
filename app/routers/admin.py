@@ -28,6 +28,7 @@ class ReindexRequest(BaseModel):
 class RetrievalDebugRequest(BaseModel):
     question: str
     top_k: int = 5
+    department_id: int | None = None
 
 
 class UserUpdateRequest(BaseModel):
@@ -35,9 +36,19 @@ class UserUpdateRequest(BaseModel):
     department_id: int | None = None
 
 
+def _parse_optional_int(value: str | None, field_name: str) -> int | None:
+    """查询参数为空字符串时按“未传”处理；非数字返回 400。"""
+    if value is None or value.strip() == "":
+        return None
+    try:
+        return int(value.strip())
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"{field_name} 参数格式错误，应为整数")
+
+
 @router.get("/api/admin/documents")
 def admin_list_documents(
-    department_id: int | None = None,
+    department_id: str | None = None,
     keyword: str | None = None,
     page: int = 1,
     page_size: int = 20,
@@ -45,12 +56,13 @@ def admin_list_documents(
 ):
     page = max(1, page)
     page_size = max(1, min(page_size, 100))
+    department_id_value = _parse_optional_int(department_id, "department_id")
 
     conditions = []
     params = []
-    if department_id is not None:
+    if department_id_value is not None:
         conditions.append("d.department_id = %s")
-        params.append(department_id)
+        params.append(department_id_value)
     if keyword:
         conditions.append("d.filename ILIKE %s")
         params.append(f"%{keyword}%")
@@ -141,7 +153,8 @@ def _reindex_document(
     chunks = chunk_text(text)
     if not chunks:
         raise ValueError("未解析出可用文本")
-    injection_flags = [detect_injection(chunk) for chunk in chunks]
+    preview_text = text[:300]
+    injection_flags = [detect_injection(chunk, filename) for chunk in chunks]
     document_injection_suspected = any(injection_flags)
 
     vectors = embed_texts(chunks)
@@ -197,8 +210,9 @@ def _reindex_document(
     try:
         with conn.cursor() as cursor:
             cursor.execute(
-                "UPDATE documents SET chunk_count = %s, injection_suspected = %s WHERE id = %s",
-                (len(chunks), document_injection_suspected, doc_id),
+                "UPDATE documents SET chunk_count = %s, injection_suspected = %s, "
+                "preview_text = %s WHERE id = %s",
+                (len(chunks), document_injection_suspected, preview_text, doc_id),
             )
         conn.commit()
     finally:
@@ -220,7 +234,10 @@ def admin_reindex(
 ):
     document_id = request.document_id if request else None
 
-    if document_id:
+    if document_id is not None:
+        document_id = document_id.strip()
+        if not document_id:
+            raise HTTPException(status_code=400, detail="参数错误：document_id 不能为空字符串")
         doc = _get_document_for_reindex(document_id)
         if not doc:
             raise HTTPException(status_code=404, detail="文档不存在")
@@ -322,6 +339,99 @@ def admin_restore_document(doc_id: str, _admin: dict = Depends(require_admin)):
     }
 
 
+@router.post("/api/admin/injection/rescan")
+def admin_rescan_injection(_admin: dict = Depends(require_admin)):
+    """按新的检测规则重扫存量文档：重算 Qdrant payload 与 documents.injection_suspected。"""
+    conn = _db_connection()
+    try:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cursor:
+            cursor.execute("SELECT id, filename FROM documents")
+            docs = [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+    results = []
+    updated = 0
+    flagged = 0
+
+    for doc in docs:
+        doc_id = doc["id"]
+        filename = doc["filename"] or ""
+        doc_flagged = False
+        scanned = 0
+        try:
+            next_offset = None
+            while True:
+                records, next_offset = qdrant.scroll(
+                    collection_name=QDRANT_COLLECTION,
+                    scroll_filter=qm.Filter(
+                        must=[
+                            qm.FieldCondition(
+                                key="document_id",
+                                match=qm.MatchValue(value=doc_id),
+                            )
+                        ]
+                    ),
+                    limit=256,
+                    offset=next_offset,
+                    with_payload=True,
+                    with_vectors=False,
+                )
+                if not records:
+                    break
+                for record in records:
+                    scanned += 1
+                    payload = record.payload or {}
+                    suspected = detect_injection(payload.get("text", ""), filename)
+                    if suspected:
+                        doc_flagged = True
+                    if bool(payload.get("injection_suspected")) != suspected:
+                        qdrant.set_payload(
+                            collection_name=QDRANT_COLLECTION,
+                            payload={"injection_suspected": suspected},
+                            points=[record.id],
+                            wait=True,
+                        )
+                if next_offset is None:
+                    break
+
+            conn = _db_connection()
+            try:
+                with conn.cursor() as cursor:
+                    cursor.execute(
+                        "UPDATE documents SET injection_suspected = %s WHERE id = %s",
+                        (doc_flagged, doc_id),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+
+            updated += 1
+            if doc_flagged:
+                flagged += 1
+            results.append({
+                "document_id": doc_id,
+                "filename": filename,
+                "points_scanned": scanned,
+                "injection_suspected": doc_flagged,
+                "status": "ok",
+            })
+        except Exception as exc:
+            results.append({
+                "document_id": doc_id,
+                "filename": filename,
+                "status": "error",
+                "error": str(exc),
+            })
+
+    return {
+        "total": len(docs),
+        "updated": updated,
+        "flagged": flagged,
+        "results": results,
+    }
+
+
 @router.post("/api/admin/retrieval/debug")
 def admin_retrieval_debug(
     request: RetrievalDebugRequest,
@@ -331,7 +441,12 @@ def admin_retrieval_debug(
     if not question:
         raise HTTPException(status_code=400, detail="问题不能为空")
 
-    department_id = current_user["department_id"]
+    # 管理员可指定其他部门调试；不传默认本部门
+    department_id = (
+        request.department_id
+        if request.department_id is not None
+        else current_user["department_id"]
+    )
     if department_id is None:
         raise HTTPException(status_code=403, detail="当前用户未分配部门，无法检索")
 
@@ -370,6 +485,7 @@ def admin_retrieval_debug(
             "chapter": payload.get("chapter") or "",
             "page": payload.get("page") or 0,
             "score": hit.get("score"),
+            "text": payload.get("text", ""),
             "below_threshold": bool(hit.get("below_threshold")),
             "injection_suspected": bool(payload.get("injection_suspected")),
             "source": hit.get("source"),
@@ -377,10 +493,24 @@ def admin_retrieval_debug(
 
     return {
         "question": question,
+        "department_id": department_id,
         "top_k": top_k,
         "score_threshold": SCORE_THRESHOLD,
         "hits": items,
     }
+
+
+@router.get("/api/admin/departments")
+def admin_list_departments(_admin: dict = Depends(require_admin)):
+    conn = _db_connection()
+    try:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cursor:
+            cursor.execute("SELECT id, name FROM departments ORDER BY id")
+            rows = [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+    return {"total": len(rows), "items": rows}
 
 
 @router.get("/api/admin/users")

@@ -35,6 +35,16 @@ def _parse_time(value: str | None, field_name: str) -> datetime | None:
         )
 
 
+def _parse_department_id(value: str | None) -> int | None:
+    """department_id 为空字符串时按“未传”处理；非数字返回 400。"""
+    if value is None or value.strip() == "":
+        return None
+    try:
+        return int(value.strip())
+    except ValueError:
+        raise HTTPException(status_code=400, detail="department_id 参数格式错误，应为整数")
+
+
 def _build_audit_where(
     username: str | None,
     department_id: int | None,
@@ -68,7 +78,7 @@ def _build_audit_where(
 @router.get("/api/admin/audits")
 def list_audits(
     username: str | None = None,
-    department_id: int | None = None,
+    department_id: str | None = None,
     is_refusal: bool | None = None,
     start_time: str | None = None,
     end_time: str | None = None,
@@ -78,8 +88,9 @@ def list_audits(
 ):
     page = max(1, page)
     page_size = max(1, min(page_size, 100))
+    department_id_value = _parse_department_id(department_id)
     where_sql, params = _build_audit_where(
-        username, department_id, is_refusal, start_time, end_time
+        username, department_id_value, is_refusal, start_time, end_time
     )
 
     conn = _db_connection()
@@ -89,7 +100,7 @@ def list_audits(
             total = cursor.fetchone()["total"]
             cursor.execute(
                 "SELECT id, user_id, username, department_id, question, answer, "
-                "is_refusal, latency_ms, model_name, config_version, created_at "
+                "is_refusal, injection_flag, latency_ms, model_name, config_version, created_at "
                 f"FROM audit_logs{where_sql} "
                 "ORDER BY created_at DESC, id DESC LIMIT %s OFFSET %s",
                 params + [page_size, (page - 1) * page_size],
@@ -110,14 +121,15 @@ def list_audits(
 @router.get("/api/admin/audits/export")
 def export_audits(
     username: str | None = None,
-    department_id: int | None = None,
+    department_id: str | None = None,
     is_refusal: bool | None = None,
     start_time: str | None = None,
     end_time: str | None = None,
     _admin: dict = Depends(require_admin),
 ):
+    department_id_value = _parse_department_id(department_id)
     where_sql, params = _build_audit_where(
-        username, department_id, is_refusal, start_time, end_time
+        username, department_id_value, is_refusal, start_time, end_time
     )
 
     conn = _db_connection()
@@ -125,8 +137,8 @@ def export_audits(
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cursor:
             cursor.execute(
                 "SELECT id, user_id, username, department_id, question, answer, recalled_chunks, "
-                "filter_condition, citations, is_refusal, latency_ms, model_name, config_version, "
-                f"created_at FROM audit_logs{where_sql} ORDER BY created_at DESC, id DESC",
+                "filter_condition, citations, is_refusal, injection_flag, latency_ms, model_name, "
+                f"config_version, created_at FROM audit_logs{where_sql} ORDER BY created_at DESC, id DESC",
                 params,
             )
             rows = [dict(row) for row in cursor.fetchall()]
@@ -137,7 +149,7 @@ def export_audits(
     writer = csv.writer(buffer)
     writer.writerow([
         "id", "user_id", "username", "department_id", "question", "answer",
-        "recalled_chunks", "filter_condition", "citations", "is_refusal",
+        "recalled_chunks", "filter_condition", "citations", "is_refusal", "injection_flag",
         "latency_ms", "model_name", "config_version", "created_at",
     ])
     for row in rows:
@@ -152,6 +164,7 @@ def export_audits(
             json.dumps(row["filter_condition"], ensure_ascii=False),
             json.dumps(row["citations"], ensure_ascii=False),
             row["is_refusal"],
+            row["injection_flag"],
             row["latency_ms"],
             row["model_name"],
             row["config_version"],
@@ -169,8 +182,8 @@ def get_audit_detail(audit_id: int, _admin: dict = Depends(require_admin)):
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cursor:
             cursor.execute(
                 "SELECT id, user_id, username, department_id, question, answer, recalled_chunks, "
-                "filter_condition, citations, is_refusal, latency_ms, model_name, config_version, "
-                "created_at FROM audit_logs WHERE id = %s",
+                "filter_condition, citations, is_refusal, injection_flag, latency_ms, model_name, "
+                "config_version, created_at FROM audit_logs WHERE id = %s",
                 (audit_id,),
             )
             row = cursor.fetchone()

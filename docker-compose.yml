@@ -72,8 +72,18 @@ services:
       DEEPSEEK_CHAT_MODEL: ${DEEPSEEK_CHAT_MODEL:-deepseek-4.1-flash}
       ZHIPU_API_KEY: ${ZHIPU_API_KEY}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+      SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-7}
+      CONFIG_VERSION: ${CONFIG_VERSION:-1.0.0}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      SYSTEM_PROMPT: ${SYSTEM_PROMPT:-}
+      REFUSAL_HINTS: ${REFUSAL_HINTS:-}
+      SMALLTALK_HINTS: ${SMALLTALK_HINTS:-}
       GLM_BASE_URL: ${GLM_BASE_URL:-https://open.bigmodel.cn/api/paas/v4}
       GLM_EMBEDDING_MODEL: ${GLM_EMBEDDING_MODEL:-glm-embedding}
+      GLM_OCR_MODEL: ${GLM_OCR_MODEL:-glm-4.6v-flash}
+      SCORE_THRESHOLD: ${SCORE_THRESHOLD:-0.35}
+      TOP_K: ${TOP_K:-5}
+      SUSPICIOUS_SCORE_FACTOR: ${SUSPICIOUS_SCORE_FACTOR:-0.5}
       MINIO_ENDPOINT: minio:9000
       MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set in .env}
       MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set in .env}
@@ -87,8 +97,6 @@ services:
       CHUNK_OVERLAP: ${CHUNK_OVERLAP:-150}
     ports:
       - "${APP_PORT:-8000}:8000"
-    volumes:
-      - .:/app   # 开发模式：挂载源码，配合 uvicorn --reload 实时生效
     depends_on:
       postgres:
         condition: service_healthy
@@ -118,6 +126,8 @@ services:
       - ./local_data/ollama:/root/.ollama
     environment:
       TZ: Asia/Shanghai
+      # 模型保持时长：避免闲置后首次提问/向量化耗时过长（24h；-1 表示常驻）
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-24h}
     # 默认不申请 GPU：没有 NVIDIA 显卡或未安装 nvidia-container-toolkit 时，
     # 声明 GPU 会导致容器启动失败。有显卡时取消下面注释即可启用。
     # deploy:

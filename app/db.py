@@ -43,6 +43,7 @@ def init_postgres() -> None:
                     cursor.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS is_current BOOLEAN DEFAULT TRUE")
                     cursor.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS superseded_by VARCHAR(36)")
                     cursor.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS injection_suspected BOOLEAN DEFAULT FALSE")
+                    cursor.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS preview_text TEXT")
                     # 确保 users.role 字段可用，并确保测试账号角色正确（users 表由 init.sql 创建）
                     cursor.execute("SELECT to_regclass('public.users')")
                     if cursor.fetchone()[0] is not None:

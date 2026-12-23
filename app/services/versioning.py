@@ -31,6 +31,22 @@ def _get_current_document(department_id: int, filename: str) -> dict | None:
         conn.close()
 
 
+def _get_max_version(department_id: int, filename: str) -> int:
+    """同部门 + 同文件名的历史最大版本号（没有记录时为 0）。"""
+    conn = _db_connection()
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT COALESCE(MAX(version), 0) FROM documents "
+                "WHERE department_id = %s AND filename = %s",
+                (department_id, filename),
+            )
+            row = cursor.fetchone()
+            return int(row[0] or 0) if row else 0
+    finally:
+        conn.close()
+
+
 def _delete_document_vectors(doc_id: str) -> None:
     qdrant.delete(
         collection_name=QDRANT_COLLECTION,
@@ -46,10 +62,11 @@ def _delete_document_vectors(doc_id: str) -> None:
 def handle_versioning(doc_id: str, filename: str, department_id: int, checksum: str) -> dict:
     """根据 department_id + filename 判断版本走向。
 
-    - 无当前文档：返回 version=1, is_current=True；
+    - 无当前文档：新版本号 = 同部门同文件名的 MAX(version) + 1（无历史时为 1）；
     - 当前文档 checksum 相同：不升版，返回已有文档信息（duplicate=True）；
     - checksum 不同：旧文档标记 is_current=False、superseded_by=新 doc_id，
-      删除旧文档在 Qdrant 中的全部向量，新文档 version = 旧 version + 1。
+      删除旧文档在 Qdrant 中的全部向量；
+      新版本号 = 同部门同文件名的 MAX(version) + 1（避免恢复旧版后再上传重号）。
 
     返回：
       {
@@ -61,11 +78,13 @@ def handle_versioning(doc_id: str, filename: str, department_id: int, checksum: 
       }
     """
     current = _get_current_document(department_id, filename)
+    max_version = _get_max_version(department_id, filename)
+
     if current is None:
         return {
             "duplicate": False,
             "existing": None,
-            "version": 1,
+            "version": max_version + 1,
             "is_current": True,
             "superseded_doc_id": None,
         }
@@ -79,7 +98,7 @@ def handle_versioning(doc_id: str, filename: str, department_id: int, checksum: 
             "superseded_doc_id": None,
         }
 
-    new_version = int(current.get("version") or 1) + 1
+    new_version = max_version + 1
     old_doc_id = current["id"]
 
     conn = _db_connection()

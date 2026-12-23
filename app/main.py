@@ -11,6 +11,7 @@ from fastapi.responses import Response
 
 from app.config import (
     CHAT_PROVIDER,
+    COOKIE_SECURE,
     CORS_ORIGINS,
     EMBEDDING_MODEL,
     EMBEDDING_PROVIDER,
@@ -144,6 +145,7 @@ def login(request: LoginRequest, response: Response):
         value=session_id,
         httponly=True,
         samesite="lax",
+        secure=COOKIE_SECURE,
         max_age=SESSION_TTL_DAYS * 24 * 3600,
         path="/",
     )

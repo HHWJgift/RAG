@@ -158,7 +158,8 @@ def upload_document(
                 chunks = chunk_text(text)
                 if not chunks:
                     raise ValueError("未解析出可用文本")
-                injection_flags = [detect_injection(chunk) for chunk in chunks]
+                preview_text = text[:300]
+                injection_flags = [detect_injection(chunk, filename) for chunk in chunks]
                 document_injection_suspected = any(injection_flags)
                 vectors = embed_texts(chunks)
                 if len(vectors) != len(chunks):
@@ -201,11 +202,11 @@ def upload_document(
                             "INSERT INTO documents "
                             "(id, filename, size, chunk_count, owner_id, department_id, "
                             "version, checksum, is_current, superseded_by, injection_suspected, "
-                            "created_at) "
-                            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                            "preview_text, created_at) "
+                            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                             (doc_id, filename, len(data), len(chunks), owner_id, department_id,
                              version_info["version"], checksum, True, None,
-                             document_injection_suspected,
+                             document_injection_suspected, preview_text,
                              datetime.datetime.now(datetime.timezone.utc)),
                         )
                     conn.commit()
@@ -270,7 +271,7 @@ def list_documents(
         raise HTTPException(status_code=403, detail="当前用户未分配部门，无法查看文档列表")
 
     sql = (
-        "SELECT id, filename, size, version, is_current, created_at "
+        "SELECT id, filename, size, version, is_current, preview_text, created_at "
         "FROM documents WHERE department_id = %s"
     )
     if not show_all:
@@ -288,7 +289,7 @@ def list_documents(
         {
             "id": row["id"],
             "name": row["filename"],
-            "previewText": "",
+            "previewText": row.get("preview_text") or "",
             "size": row["size"],
             "version": row.get("version"),
             "is_current": row.get("is_current"),
@@ -341,15 +342,108 @@ def preview_document(
     return StreamingResponse(io.BytesIO(data), media_type=media_type, headers=headers)
 
 
+def _index_previous_version(doc_id: str, filename: str, department_id: int, version: int) -> dict:
+    """删除当前版本后恢复旧版本索引：读 MinIO 原文件 → 解析/切片/检测注入/向量化 → Qdrant。"""
+    objects = list(minio_client.list_objects(MINIO_BUCKET, prefix=f"{doc_id}/", recursive=True))
+    if not objects:
+        raise ValueError("原文件不存在")
+    obj = objects[0]
+    stored_name = obj.object_name.split("/", 1)[1] if "/" in obj.object_name else obj.object_name
+    try:
+        response = minio_client.get_object(MINIO_BUCKET, obj.object_name)
+        try:
+            data = response.read()
+        finally:
+            response.close()
+            response.release_conn()
+    except S3Error as exc:
+        raise ValueError(f"MinIO 读取失败: {exc}")
+
+    text = parse_document(stored_name, data)
+    chunks = chunk_text(text)
+    if not chunks:
+        raise ValueError("未解析出可用文本")
+    preview_text = text[:300]
+    injection_flags = [detect_injection(chunk, stored_name) for chunk in chunks]
+    document_injection_suspected = any(injection_flags)
+    vectors = embed_texts(chunks)
+    if len(vectors) != len(chunks):
+        raise ValueError("向量数量与切片数量不一致")
+
+    qdrant.delete(
+        collection_name=QDRANT_COLLECTION,
+        points_selector=qm.FilterSelector(
+            filter=qm.Filter(
+                must=[qm.FieldCondition(key="document_id", match=qm.MatchValue(value=doc_id))]
+            )
+        ),
+        wait=True,
+    )
+    points = [
+        qm.PointStruct(
+            id=str(uuid.uuid4()),
+            vector=vector,
+            payload={
+                "document_id": doc_id,
+                "filename": stored_name,
+                "department_id": department_id,
+                "version": version,
+                "is_current": True,
+                "chapter": "",
+                "page": 0,
+                "chunk_index": index,
+                "text": chunk,
+                "object_name": obj.object_name,
+                "created_at": time.time(),
+                "injection_suspected": injection_flags[index],
+            },
+        )
+        for index, (chunk, vector) in enumerate(zip(chunks, vectors))
+    ]
+    qdrant.upsert(collection_name=QDRANT_COLLECTION, points=points)
+
+    conn = _db_connection()
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "UPDATE documents SET chunk_count = %s, injection_suspected = %s, "
+                "preview_text = %s WHERE id = %s",
+                (len(chunks), document_injection_suspected, preview_text, doc_id),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    return {
+        "chunk_count": len(chunks),
+        "injection_suspected": document_injection_suspected,
+    }
+
+
 @router.delete("/api/documents/{doc_id}")
 def delete_document(doc_id: str, current_user: dict = Depends(get_current_user)):
-    exists, doc_department = _get_document_department_info(doc_id)
-    if not exists:
+    conn = _db_connection()
+    try:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cursor:
+            cursor.execute(
+                "SELECT id, filename, department_id, version, is_current "
+                "FROM documents WHERE id = %s",
+                (doc_id,),
+            )
+            row = cursor.fetchone()
+            doc_info = dict(row) if row else None
+    finally:
+        conn.close()
+
+    if not doc_info:
         raise HTTPException(status_code=404, detail="文档不存在")
-    if doc_department is None or doc_department != current_user["department_id"]:
-        if doc_department is None:
-            _cleanup_single_orphan_document(doc_id)
-            raise HTTPException(status_code=403, detail="无权删除该文档")
+
+    is_admin = current_user.get("role") == "admin"
+    doc_department = doc_info.get("department_id")
+    if doc_department is None:
+        _cleanup_single_orphan_document(doc_id)
+        raise HTTPException(status_code=403, detail="无权删除该文档")
+    if not is_admin and doc_department != current_user["department_id"]:
         raise HTTPException(status_code=403, detail="无权删除其他部门的文档")
 
     # ===== 1. Qdrant：先删向量，失败立即报错（保留 DB 记录便于重试） =====
@@ -399,4 +493,65 @@ def delete_document(doc_id: str, current_user: dict = Depends(get_current_user))
     if removed_records == 0 and removed_files == 0:
         raise HTTPException(status_code=404, detail="文档不存在")
 
-    return {"deleted": doc_id, "files": removed_files}
+    response = {"deleted": doc_id, "files": removed_files}
+
+    # ===== 4. 删除的是当前版本：恢复最大 version 的旧版为当前版本并重建索引 =====
+    if doc_info.get("is_current"):
+        conn = _db_connection()
+        try:
+            with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cursor:
+                cursor.execute(
+                    "SELECT id, filename, department_id, version FROM documents "
+                    "WHERE department_id = %s AND filename = %s AND id <> %s "
+                    "ORDER BY version DESC LIMIT 1",
+                    (doc_department, doc_info["filename"], doc_id),
+                )
+                prev_row = cursor.fetchone()
+                previous_doc = dict(prev_row) if prev_row else None
+        finally:
+            conn.close()
+
+        if previous_doc is None:
+            response["restored_document_id"] = None
+            response["restored_version"] = None
+            response["message"] = "已删除当前版本，该文件已无可用旧版本"
+            return response
+
+        try:
+            restored = _index_previous_version(
+                previous_doc["id"],
+                previous_doc["filename"],
+                doc_department,
+                int(previous_doc.get("version") or 1),
+            )
+        except Exception as exc:
+            print(f"恢复旧版本文档索引失败: {previous_doc['id']}: {exc}")
+            response["restored_document_id"] = None
+            response["restored_version"] = None
+            response["message"] = f"已删除当前版本，但恢复旧版本索引失败: {exc}"
+            return response
+
+        conn = _db_connection()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "UPDATE documents SET is_current = FALSE "
+                    "WHERE department_id = %s AND filename = %s",
+                    (doc_department, doc_info["filename"]),
+                )
+                cursor.execute(
+                    "UPDATE documents SET is_current = TRUE, superseded_by = NULL WHERE id = %s",
+                    (previous_doc["id"],),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+        response["restored_document_id"] = previous_doc["id"]
+        response["restored_version"] = previous_doc.get("version")
+        response["restored_chunks"] = restored.get("chunk_count")
+        response["message"] = f"已删除当前版本，并恢复 v{previous_doc.get('version')} 为当前版本"
+        return response
+
+    response["message"] = "已删除历史版本"
+    return response
