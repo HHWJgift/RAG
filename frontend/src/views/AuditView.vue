@@ -11,14 +11,22 @@
 
     <div v-if="!isAdmin" class="audit-error">无管理员权限，无法查看审计记录</div>
     <template v-else>
-    <form class="filters" @submit.prevent="loadAudits">
+    <form class="filters" @submit.prevent="applyFilters">
       <input v-model="filters.username" type="text" placeholder="用户名" aria-label="用户名" />
       <input
         v-model="filters.department_id"
         type="number"
+        min="1"
         placeholder="部门 ID"
         aria-label="部门 ID"
       />
+      <select v-model="filters.is_refusal" aria-label="是否拒答">
+        <option value="">全部（拒答）</option>
+        <option value="true">仅拒答</option>
+        <option value="false">仅非拒答</option>
+      </select>
+      <input v-model="filters.start_time" type="datetime-local" aria-label="开始时间" title="开始时间" />
+      <input v-model="filters.end_time" type="datetime-local" aria-label="结束时间" title="结束时间" />
       <button type="submit" class="primary-btn">查询</button>
       <button type="button" class="ghost-btn" @click="exportCsv">导出 CSV</button>
     </form>
@@ -85,6 +93,10 @@
         <span v-else class="badge ok">正常</span>
       </p>
       <p><strong>时间：</strong>{{ detail.created_at }}</p>
+      <p v-if="detail.latency_ms != null"><strong>耗时：</strong>{{ detail.latency_ms }} ms</p>
+      <p v-if="detail.model_name"><strong>模型名：</strong>{{ detail.model_name }}</p>
+      <p v-if="detail.config_version"><strong>配置版本：</strong>{{ detail.config_version }}</p>
+      <p v-if="detail.filter_condition"><strong>筛选条件：</strong>{{ formatCondition(detail.filter_condition) }}</p>
       <div v-if="detail.recalled_chunks?.length" class="chunks">
         <strong>召回片段：</strong>
         <div v-for="(chunk, i) in detail.recalled_chunks" :key="i" class="chunk-item">
@@ -111,7 +123,18 @@ const { isAdmin } = useAuth()
 function formatScore(score) {
   return typeof score === 'number' ? score.toFixed(4) : '—'
 }
-const filters = reactive({ username: '', department_id: '', page: 1, page_size: 20 })
+function formatCondition(condition) {
+  return typeof condition === 'string' ? condition : JSON.stringify(condition)
+}
+const filters = reactive({
+  username: '',
+  department_id: '',
+  is_refusal: '',
+  start_time: '',
+  end_time: '',
+  page: 1,
+  page_size: 20
+})
 const data = reactive({ total: 0, page: 1, page_size: 20, items: [] })
 const detail = ref(null)
 const error = ref('')
@@ -119,16 +142,28 @@ const loading = ref(false)
 
 const totalPages = computed(() => Math.max(1, Math.ceil(data.total / data.page_size)))
 
+// 只把非空筛选条件发给后端，避免把空字符串当成 department_id 等参数触发 422
 function listParams(withPaging = true) {
-  const params = {
-    username: filters.username,
-    department_id: filters.department_id
+  const params = {}
+  if (String(filters.username).trim()) params.username = String(filters.username).trim()
+  if (filters.department_id !== '' && filters.department_id != null) {
+    params.department_id = filters.department_id
   }
+  if (filters.is_refusal !== '') params.is_refusal = filters.is_refusal
+  // datetime-local 无时区，转成带时区的 ISO 字符串，便于后端与 UTC 时间比较
+  if (filters.start_time) params.start_time = new Date(filters.start_time).toISOString()
+  if (filters.end_time) params.end_time = new Date(filters.end_time).toISOString()
   if (withPaging) {
     params.page = filters.page
     params.page_size = filters.page_size
   }
   return params
+}
+
+// 点「查询」时把页码重置为第 1 页，避免筛选后停在空页
+function applyFilters() {
+  filters.page = 1
+  loadAudits()
 }
 
 async function loadAudits() {
@@ -243,7 +278,8 @@ onMounted(() => {
   gap: 10px;
   margin-bottom: 18px;
 }
-.filters input {
+.filters input,
+.filters select {
   border: 1px solid #e2e8f0;
   border-radius: 10px;
   padding: 9px 12px;

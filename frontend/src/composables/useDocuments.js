@@ -101,9 +101,10 @@ export function useDocuments({ showToast, preview }) {
     if (!files.length) return
 
     const validFiles = files.filter((file) => file.size <= MAX_FILE_SIZE)
-    let rejected = files.length - validFiles.length
+    let oversize = files.length - validFiles.length
     let added = 0
     let uploadError = ''
+    const failedDetails = [] // 后端逐项返回的失败：文件名 + 原因
 
     if (validFiles.length) {
       try {
@@ -127,14 +128,25 @@ export function useDocuments({ showToast, preview }) {
           const formData = new FormData()
           validFiles.forEach((file) => formData.append('files', file))
           const results = await api.uploadDocument(formData)
-          added = Array.isArray(results)
-            ? results.filter((result) => result.status === 'ok' || result.status === 'success').length
-            : validFiles.length
+          if (Array.isArray(results)) {
+            results.forEach((result, index) => {
+              if (result.status === 'ok' || result.status === 'success') {
+                added++
+              } else {
+                const name = result.filename || validFiles[index]?.name || '未知文件'
+                const reason = result.error || result.message || result.status || '上传失败'
+                failedDetails.push(`${name}（${reason}）`)
+              }
+            })
+          } else {
+            added = validFiles.length
+          }
         }
       } catch (err) {
         console.error(err)
         uploadError = extractError(err, '上传失败')
-        rejected += validFiles.length
+        oversize = 0
+        failedDetails.push(...validFiles.map((file) => `${file.name}（${uploadError}）`))
       }
     }
 
@@ -142,8 +154,10 @@ export function useDocuments({ showToast, preview }) {
     e.target.value = ''
     let tip = ''
     if (added) tip += `成功添加 ${added} 个文档`
-    if (rejected) tip += `${tip ? '，' : ''}${rejected} 个文件超过 50MB 或上传失败`
-    if (uploadError) tip += `${tip ? '，' : ''}${uploadError}`
+    if (oversize) tip += `${tip ? '，' : ''}${oversize} 个文件超过 50MB`
+    if (failedDetails.length) {
+      tip += `${tip ? '，' : ''}${failedDetails.length} 个文件上传失败：${failedDetails.join('；')}`
+    }
     showToast(tip || '未选择有效文件')
   }
 
@@ -151,6 +165,7 @@ export function useDocuments({ showToast, preview }) {
     fileInput,
     searchVisible,
     searchKey,
+    appliedSearchKey,
     filterDocList,
     openSearch,
     doSearch,

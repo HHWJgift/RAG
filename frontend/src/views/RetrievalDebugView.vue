@@ -21,6 +21,15 @@
         top_k
         <input v-model.number="topK" type="number" min="1" max="20" aria-label="top_k" />
       </label>
+      <label class="topk-label">
+        部门
+        <select v-model="departmentId" aria-label="部门">
+          <option :value="null">本部门（默认）</option>
+          <option v-for="dept in departments" :key="dept.id" :value="dept.id">
+            {{ dept.name }}
+          </option>
+        </select>
+      </label>
       <button type="submit" class="primary-btn" :disabled="loading">
         {{ loading ? '检索中…' : '测试检索' }}
       </button>
@@ -44,6 +53,7 @@
               <th>低于阈值</th>
               <th>可疑</th>
               <th>检索来源</th>
+              <th>片段正文</th>
             </tr>
           </thead>
           <tbody>
@@ -61,9 +71,10 @@
                 <span v-else class="badge ok">正常</span>
               </td>
               <td>{{ hit.source || '—' }}</td>
+              <td class="hit-text" :title="hit.text">{{ hit.text || '—' }}</td>
             </tr>
             <tr v-if="result.hits.length === 0">
-              <td colspan="7" class="empty">未命中任何片段</td>
+              <td colspan="8" class="empty">未命中任何片段</td>
             </tr>
           </tbody>
         </table>
@@ -76,10 +87,12 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import AdminNav from '../components/AdminNav.vue'
-import { api, getErrorMessage, mock, USE_MOCK } from '../api/knowledge'
+import { api, DEFAULT_TOP_K, getErrorMessage, mock, USE_MOCK } from '../api/knowledge'
 
 const question = ref('')
-const topK = ref(5)
+const topK = ref(DEFAULT_TOP_K)
+const departmentId = ref(null)
+const departments = ref([])
 const result = ref(null)
 const error = ref('')
 const loading = ref(false)
@@ -104,6 +117,7 @@ async function runDebug() {
   error.value = ''
   try {
     const payload = { question: question.value.trim(), top_k: topK.value }
+    if (departmentId.value != null) payload.department_id = departmentId.value
     result.value = USE_MOCK
       ? await mock.debugRetrieval(payload)
       : await api.debugRetrieval(payload)
@@ -115,7 +129,17 @@ async function runDebug() {
   }
 }
 
+async function loadDepartments() {
+  try {
+    const res = USE_MOCK ? await mock.getDepartments() : await api.getDepartments()
+    departments.value = res.items ?? []
+  } catch (err) {
+    console.error(err)
+  }
+}
+
 onMounted(() => {
+  loadDepartments()
   if (question.value.trim()) runDebug()
 })
 </script>
@@ -134,7 +158,8 @@ onMounted(() => {
   font-size: 13px;
   color: #64748b;
 }
-.topk-label input {
+.topk-label input,
+.topk-label select {
   width: 72px;
   border: 1px solid #e2e8f0;
   border-radius: 10px;
@@ -142,9 +167,20 @@ onMounted(() => {
   font-size: 14px;
   background: #fff;
 }
+.topk-label select {
+  width: auto;
+  min-width: 110px;
+}
 .meta {
   margin-bottom: 14px;
   font-size: 13px;
+  color: #475569;
+}
+.hit-text {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: #475569;
 }
 </style>

@@ -35,14 +35,16 @@
                 </select>
               </td>
               <td>
-                <input
+                <select
                   v-model.number="drafts[item.id].department_id"
-                  type="number"
-                  min="1"
                   :disabled="isSelf(item)"
-                  aria-label="部门 ID"
-                />
-                <span class="dept-name">{{ item.department_name || '—' }}</span>
+                  aria-label="所属部门"
+                >
+                  <option v-for="dept in departments" :key="dept.id" :value="dept.id">
+                    {{ dept.name }}
+                  </option>
+                </select>
+                <span v-if="!departments.length" class="dept-name">{{ item.department_name || '—' }}</span>
               </td>
               <td>
                 <template v-if="isSelf(item)">
@@ -77,6 +79,7 @@ import { useAuth } from '../composables/useAuth'
 
 const { user } = useAuth()
 const users = ref([])
+const departments = ref([])
 const drafts = reactive({})
 const error = ref('')
 const success = ref('')
@@ -93,6 +96,15 @@ function syncDrafts() {
       role: item.role,
       department_id: item.department_id
     }
+  }
+}
+
+async function loadDepartments() {
+  try {
+    const res = USE_MOCK ? await mock.getDepartments() : await api.getDepartments()
+    departments.value = res.items ?? []
+  } catch (err) {
+    console.error(err)
   }
 }
 
@@ -140,7 +152,10 @@ async function save(item) {
   }
 }
 
-onMounted(loadUsers)
+onMounted(() => {
+  loadDepartments()
+  loadUsers()
+})
 </script>
 
 <style src="./admin-shared.css"></style>

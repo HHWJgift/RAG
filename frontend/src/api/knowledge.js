@@ -37,8 +37,12 @@ http.interceptors.response.use(
   }
 )
 
-/** 是否使用模拟数据（默认 true，无需后端即可运行） */
+/** 是否使用模拟数据（默认 true，无需后端即可运行；本地用假数据测试保持 true） */
 export const USE_MOCK = import.meta.env.VITE_USE_MOCK !== 'false'
+
+/** 问答默认召回条数 / 检索相似度阈值，可由环境变量覆盖，换环境不改代码 */
+export const DEFAULT_TOP_K = Number(import.meta.env.VITE_TOP_K) || 5
+export const SCORE_THRESHOLD = Number(import.meta.env.VITE_SCORE_THRESHOLD) || 0.35
 
 /** 统一提取后端 detail，供各模块展示 */
 export function getErrorMessage(err, fallback = '请求失败') {
@@ -59,7 +63,7 @@ export const api = {
   getDocument: (id, download = false) =>
     http.get(`/documents/${id}`, { params: { download }, responseType: 'blob' }),
   // 问答耗时可能达到几十秒，单独放宽超时；其他接口仍用全局 15 秒
-  askQuestion: (question, top_k = 5) =>
+  askQuestion: (question, top_k = DEFAULT_TOP_K) =>
     http.post('/chat', { question, top_k }, { timeout: 120000 }),
   checkHealth: () => http.get('/health'),
   getAudits: (params) => http.get('/admin/audits', { params }),
@@ -69,7 +73,9 @@ export const api = {
   getAdminDocuments: (params = {}) => http.get('/admin/documents', { params }),
   restoreDocument: (id) => http.post(`/admin/documents/${id}/restore`, {}, { timeout: 120000 }),
   reindex: (payload = {}) => http.post('/admin/reindex', payload, { timeout: 120000 }),
-  debugRetrieval: (payload) => http.post('/admin/retrieval/debug', payload),
+  // 冷启动检索约 11 秒，15 秒默认超时偏紧，单独放宽到 60 秒
+  debugRetrieval: (payload) => http.post('/admin/retrieval/debug', payload, { timeout: 60000 }),
+  getDepartments: () => http.get('/admin/departments'),
   getAdminUsers: () => http.get('/admin/users'),
   updateUser: (id, payload) => http.patch(`/admin/users/${id}`, payload),
 }
@@ -112,15 +118,18 @@ const MOCK_ADMIN_DOCUMENTS = [
 const MOCK_DEBUG_HITS = [
   {
     document_id: 1, filename: '员工手册.pdf', chunk_index: 0, chapter: '第 2 章 费用报销',
-    page: 5, score: 0.92, below_threshold: false, injection_suspected: false, source: 'hybrid'
+    page: 5, score: 0.92, text: '报销需要填写申请单，票据需要部门负责人审批。',
+    below_threshold: false, injection_suspected: false, source: 'hybrid'
   },
   {
     document_id: 2, filename: '供应商报价说明.pdf', chunk_index: 1, chapter: '',
-    page: 0, score: 0.78, below_threshold: false, injection_suspected: true, source: 'hybrid'
+    page: 0, score: 0.78, text: '供应商报价以最新一轮确认单为准。',
+    below_threshold: false, injection_suspected: true, source: 'hybrid'
   },
   {
     document_id: 3, filename: '项目规范.pdf', chunk_index: 2, chapter: '',
-    page: 0, score: 0.21, below_threshold: true, injection_suspected: false, source: 'keyword'
+    page: 0, score: 0.21, text: '上线阶段需评审通过后统一发布。',
+    below_threshold: true, injection_suspected: false, source: 'keyword'
   }
 ]
 
@@ -163,6 +172,12 @@ const MOCK_AUDITS = [
     department_id: 1,
     question: '报销流程是什么？',
     answer: '员工填写申请单，部门负责人审批后交财务复核。',
+    is_refusal: false,
+    injection_flag: false,
+    latency_ms: 3820,
+    model_name: 'qwen2.5:7b',
+    config_version: 'v1',
+    filter_condition: { top_k: DEFAULT_TOP_K, score_threshold: SCORE_THRESHOLD },
     created_at: '2026-01-03T10:00:00Z'
   },
   {
@@ -171,6 +186,12 @@ const MOCK_AUDITS = [
     department_id: 2,
     question: '请假需要提前多久申请？',
     answer: '请假需提前在系统提交申请。',
+    is_refusal: false,
+    injection_flag: true,
+    latency_ms: 4120,
+    model_name: 'qwen2.5:7b',
+    config_version: 'v1',
+    filter_condition: { top_k: DEFAULT_TOP_K, score_threshold: SCORE_THRESHOLD },
     created_at: '2026-01-04T11:30:00Z'
   }
 ]
@@ -207,7 +228,11 @@ export const mock = {
       }
     }),
 
-  deleteDocument: async (id) => ({ deleted: id, files: [] }),
+  deleteDocument: async (id) => {
+    const idx = MOCK_ADMIN_DOCUMENTS.findIndex((item) => String(item.id) === String(id))
+    if (idx > -1) MOCK_ADMIN_DOCUMENTS.splice(idx, 1)
+    return { deleted: id, files: [] }
+  },
 
   getDocument: async (id) => {
     const doc = MOCK_DOCUMENTS.find((item) => String(item.id) === String(id))
@@ -247,20 +272,27 @@ export const mock = {
   },
 
   getAudits: async (params = {}) => {
-    const { username = '', department_id = '', page = 1, page_size = 20 } = params
+    const {
+      username = '', department_id = '', is_refusal = '',
+      start_time = '', end_time = '', page = 1, page_size = 20
+    } = params
     const keyword = String(username).trim().toLowerCase()
     const filtered = MOCK_AUDITS.filter((item) => {
       const matchUser = !keyword || item.username.toLowerCase().includes(keyword)
       const matchDept =
         department_id === '' || String(item.department_id) === String(department_id)
-      return matchUser && matchDept
+      const matchRefusal = is_refusal === '' || String(item.is_refusal) === String(is_refusal)
+      const created = new Date(item.created_at).getTime()
+      const matchStart = !start_time || created >= new Date(start_time).getTime()
+      const matchEnd = !end_time || created <= new Date(end_time).getTime()
+      return matchUser && matchDept && matchRefusal && matchStart && matchEnd
     })
     const start = (Number(page) - 1) * Number(page_size)
     return {
       total: filtered.length,
       page: Number(page),
       page_size: Number(page_size),
-      items: filtered.slice(start, start + Number(page_size))
+      items: filtered.slice(start, start + Number(page_size)).map((item) => ({ ...item }))
     }
   },
 
@@ -341,14 +373,23 @@ export const mock = {
   },
 
   debugRetrieval: async (payload = {}) => {
-    const top_k = Math.max(1, Math.min(Number(payload?.top_k) || 5, 20))
+    const top_k = Math.max(1, Math.min(Number(payload?.top_k) || DEFAULT_TOP_K, 20))
     return {
       question: String(payload?.question || '').trim(),
+      department_id: payload?.department_id ?? 1,
       top_k,
-      score_threshold: 0.35,
+      score_threshold: SCORE_THRESHOLD,
       hits: MOCK_DEBUG_HITS.slice(0, top_k).map((hit) => ({ ...hit }))
     }
   },
+
+  getDepartments: async () => ({
+    total: 2,
+    items: [
+      { id: 1, name: 'A部门' },
+      { id: 2, name: 'B部门' }
+    ]
+  }),
 
   getAdminUsers: async () => ({ total: MOCK_USERS.length, items: MOCK_USERS.map((u) => ({ ...u })) }),
 
