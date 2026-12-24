@@ -78,6 +78,35 @@ export const api = {
   getDepartments: () => http.get('/admin/departments'),
   getAdminUsers: () => http.get('/admin/users'),
   updateUser: (id, payload) => http.patch(`/admin/users/${id}`, payload),
+  // 工具集调用：清单与参数定义来自后端，表单按参数定义动态生成
+  getTools: () => http.get('/tools'),
+  invokeTool: (name, payload) => {
+    const hasFile = Object.values(payload || {}).some(
+      (v) => (typeof File !== 'undefined' && v instanceof File) || Array.isArray(v)
+    )
+    return hasFile
+      ? http.post(`/tools/${encodeURIComponent(name)}/invoke`, toFormData(payload), { timeout: 60000 })
+      : http.post(`/tools/${encodeURIComponent(name)}/invoke`, payload || {}, { timeout: 60000 })
+  },
+}
+
+function escapeXml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;')
+}
+
+function toFormData(payload) {
+  const form = new FormData()
+  Object.entries(payload || {}).forEach(([key, value]) => {
+    if (value == null) return
+    if (Array.isArray(value)) value.forEach((item) => form.append(key, item))
+    else form.append(key, value)
+  })
+  return form
 }
 
 // ========== 模拟数据（默认路径，结构与真实接口保持一致） ==========
@@ -162,6 +191,69 @@ const MOCK_DOCUMENTS = [
     version: 1,
     is_current: false,
     created_at: '2025-12-01T09:00:00Z'
+  }
+]
+
+// 工具集清单与参数定义（结构对齐约定表 GET /api/tools）
+const MOCK_TOOLS = [
+  {
+    name: 'text_to_image',
+    label: '文生图',
+    description: '根据文字描述生成图片',
+    result_type: 'image',
+    params: [
+      { name: 'prompt', label: '画面描述', type: 'textarea', required: true, placeholder: '例如：蓝天下的雪山与湖泊' },
+      { name: 'size', label: '图片尺寸', type: 'select', required: false, options: ['1024x1024', '512x512', '768x1344'] }
+    ]
+  },
+  {
+    name: 'data_file_process',
+    label: '数据文件处理',
+    description: '上传 CSV / Excel，解析并做统计汇总',
+    result_type: 'table',
+    params: [
+      { name: 'file', label: '数据文件', type: 'file', required: true, accept: '.csv,.xlsx,.xls' },
+      { name: 'operation', label: '处理方式', type: 'select', required: true, options: ['统计汇总', '按列筛选', '去重'] }
+    ]
+  },
+  {
+    name: 'feishu_send',
+    label: '飞书集成',
+    description: '向指定飞书会话发送消息',
+    result_type: 'text',
+    params: [
+      { name: 'chat_id', label: '会话 / 机器人 ID', type: 'text', required: true, placeholder: 'oc_xxxx' },
+      { name: 'message', label: '消息内容', type: 'textarea', required: true }
+    ]
+  },
+  {
+    name: 'email_send',
+    label: '邮箱发送',
+    description: '通过 SMTP 发送邮件',
+    result_type: 'text',
+    params: [
+      { name: 'to', label: '收件人', type: 'text', required: true, placeholder: 'test@example.com' },
+      { name: 'subject', label: '主题', type: 'text', required: true },
+      { name: 'body', label: '正文', type: 'textarea', required: true }
+    ]
+  },
+  {
+    name: 'web_extract',
+    label: '网页内容提取',
+    description: '抓取网页正文并转成干净文本',
+    result_type: 'text',
+    params: [
+      { name: 'url', label: '网页地址', type: 'text', required: true, placeholder: 'https://example.com' }
+    ]
+  },
+  {
+    name: 'flowchart',
+    label: '流程图',
+    description: '根据文字描述生成 Mermaid 流程图',
+    result_type: 'mermaid',
+    params: [
+      { name: 'description', label: '流程描述', type: 'textarea', required: true, placeholder: '例如：提交申请 → 部门审批 → 财务复核 → 打款' }
+    ]
   }
 ]
 
@@ -390,6 +482,70 @@ export const mock = {
       { id: 2, name: 'B部门' }
     ]
   }),
+
+  getTools: async () => ({ total: MOCK_TOOLS.length, items: MOCK_TOOLS.map((t) => ({ ...t, params: t.params.map((p) => ({ ...p })) })) }),
+
+  invokeTool: async (name, payload = {}) => {
+    const tool = MOCK_TOOLS.find((t) => t.name === name)
+    if (!tool) return { status: 'error', error: `未知工具：${name}` }
+    // 必填参数校验（模拟后端校验）
+    for (const param of tool.params) {
+      const value = payload[param.name]
+      if (param.required && (value == null || String(value).trim() === '')) {
+        return { status: 'error', error: `缺少必填参数：${param.label}` }
+      }
+    }
+    // 网页提取：非法地址 / 内网地址明确报错
+    if (name === 'web_extract') {
+      const url = String(payload.url || '').trim()
+      if (!/^https?:\/\//i.test(url)) {
+        return { status: 'error', error: '仅支持 http / https 开头的网址' }
+      }
+      if (/(^|\/\/)(127\.|10\.|192\.168\.|localhost|169\.254\.)/i.test(url.replace(/^https?:\/\//i, ''))) {
+        return { status: 'error', error: '出于安全限制，禁止访问内网或保留地址' }
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    switch (name) {
+      case 'text_to_image':
+        return {
+          status: 'ok',
+          result_type: 'image',
+          data: {
+            url: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
+              `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="300"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#93c5fd"/><stop offset="1" stop-color="#dbeafe"/></linearGradient></defs><rect width="480" height="300" fill="url(#g)"/><polygon points="0,240 140,110 240,240" fill="#64748b"/><polygon points="160,240 300,90 480,240" fill="#475569"/><circle cx="380" cy="70" r="28" fill="#fde68a"/><text x="240" y="278" font-size="14" fill="#1e293b" text-anchor="middle">${escapeXml(String(payload.prompt || '').slice(0, 24))}</text></svg>`
+            ),
+            caption: `已根据描述生成图片（${payload.size || '1024x1024'}）`
+          }
+        }
+      case 'data_file_process':
+        return {
+          status: 'ok',
+          result_type: 'table',
+          data: {
+            columns: ['部门', '文档数', '切片数', '平均分数'],
+            rows: [['A部门', '12', '148', '0.72'], ['B部门', '8', '96', '0.68'], ['合计', '20', '244', '0.70']],
+            summary: `已对 ${payload.file?.name || '数据文件'} 执行「${payload.operation || '统计汇总'}」，共 3 行结果`
+          }
+        }
+      case 'feishu_send':
+        return { status: 'ok', result_type: 'text', data: { content: `消息已发送至飞书会话 ${payload.chat_id}\n内容：${payload.message}` } }
+      case 'email_send':
+        return { status: 'ok', result_type: 'text', data: { content: `邮件已发送至 ${payload.to}\n主题：${payload.subject}\n正文：${payload.body}` } }
+      case 'web_extract':
+        return { status: 'ok', result_type: 'text', data: { content: `【${payload.url}】网页正文提取结果（模拟）：\n\n这里是抓取到的网页正文内容，已去除脚本、样式与导航等噪声，仅保留可读文本，供在线预览与后续分析使用。` } }
+      case 'flowchart':
+        return {
+          status: 'ok',
+          result_type: 'mermaid',
+          data: {
+            code: 'flowchart TD\n  A[提交申请] --> B[部门审批]\n  B --> C[财务复核]\n  C --> D[执行打款]'
+          }
+        }
+      default:
+        return { status: 'error', error: '暂不支持该工具' }
+    }
+  },
 
   getAdminUsers: async () => ({ total: MOCK_USERS.length, items: MOCK_USERS.map((u) => ({ ...u })) }),
 

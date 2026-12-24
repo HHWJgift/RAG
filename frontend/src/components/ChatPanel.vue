@@ -16,6 +16,16 @@
           class="icon-btn"
           role="button"
           tabindex="0"
+          aria-label="工具集"
+          title="工具集"
+          @click="openToolPanel"
+          @keydown.enter="openToolPanel"
+          @keydown.space.prevent="openToolPanel"
+        >🛠</span>
+        <span
+          class="icon-btn"
+          role="button"
+          tabindex="0"
           aria-label="搜索文档"
           title="搜索文档"
           @click="openSearch"
@@ -109,6 +119,7 @@ const {
   requestFailed,
   messages,
   isOnline,
+  openToolPanel,
   openSearch,
   formatSources,
   renderMarkdown,

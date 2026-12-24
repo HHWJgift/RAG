@@ -3,6 +3,7 @@ import { api, USE_MOCK } from '../api/knowledge'
 import { useChat } from './useChat'
 import { useDocuments } from './useDocuments'
 import { usePreview } from './usePreview'
+import { useTools } from './useTools'
 
 // 用于在应用内注入/取出同一个状态仓库
 export const knowledgeKey = Symbol('knowledge')
@@ -34,6 +35,7 @@ export function createKnowledgeBase() {
   const preview = usePreview(showToast)
   const chat = useChat({ nextId, showToast })
   const documents = useDocuments({ showToast, preview })
+  const tools = useTools()
 
   const { searchVisible, closeSearch, deleteConfirmVisible, loadDocuments } = documents
 
@@ -90,6 +92,7 @@ export function createKnowledgeBase() {
   function onKeydown(e) {
     if (e.key !== 'Escape') return
     if (chat.activeCitation.value) chat.closeCitation()
+    else if (tools.panelVisible.value) tools.closeToolPanel()
     else if (deleteConfirmVisible.value) deleteConfirmVisible.value = false
     else if (searchVisible.value) closeSearch()
     else if (userMenuVisible.value) closeUserMenu()
@@ -110,6 +113,7 @@ export function createKnowledgeBase() {
     ...preview,
     ...documents,
     ...chat,
+    ...tools,
     // 在线状态
     isOnline,
     checkHealth,
