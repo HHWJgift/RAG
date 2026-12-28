@@ -19,6 +19,68 @@ from app.config import (
 
 markitdown = MarkItDown()
 
+# 扫描件 PDF 逐页渲染 OCR 限制
+_PDF_OCR_MAX_PAGES = 20
+_PDF_OCR_RENDER_SCALE = 2.0
+
+
+def _parse_pdf_with_glm_ocr(data: bytes) -> str:
+    """扫描件 PDF：逐页渲染为 PNG，再分别调用智谱 OCR，最后拼接文本。"""
+    if not ZHIPU_API_KEY:
+        raise RuntimeError("触发扫描件 PDF OCR 但未配置 ZHIPU_API_KEY")
+    try:
+        import pypdfium2 as pdfium
+    except ImportError:
+        raise RuntimeError("缺少 PDF 渲染依赖 pypdfium2，无法对扫描件 PDF 执行 OCR")
+
+    try:
+        pdf = pdfium.PdfDocument(data)
+    except Exception as exc:
+        raise RuntimeError(f"PDF 文件解析失败: {exc}")
+
+    try:
+        page_count = len(pdf)
+        if page_count == 0:
+            raise RuntimeError("PDF 文件没有页面")
+        if page_count > _PDF_OCR_MAX_PAGES:
+            print(
+                f"扫描件 PDF 页数 {page_count} 超过上限 {_PDF_OCR_MAX_PAGES}，"
+                f"仅识别前 {_PDF_OCR_MAX_PAGES} 页"
+            )
+
+        page_texts: list[str] = []
+        for index in range(min(page_count, _PDF_OCR_MAX_PAGES)):
+            page = pdf[index]
+            try:
+                bitmap = page.render(scale=_PDF_OCR_RENDER_SCALE)
+                pil_image = bitmap.to_pil()
+                buffer = io.BytesIO()
+                pil_image.save(buffer, format="PNG")
+                page_png = buffer.getvalue()
+            except Exception as exc:
+                raise RuntimeError(f"PDF 第 {index + 1} 页渲染失败: {exc}")
+            finally:
+                try:
+                    page.close()
+                except Exception:
+                    pass
+            try:
+                page_text = _parse_with_glm_ocr(page_png, ".png")
+            except Exception as exc:
+                raise RuntimeError(f"PDF 第 {index + 1} 页 OCR 失败: {exc}")
+            if page_text and page_text.strip():
+                page_texts.append(page_text.strip())
+
+        merged = "\n\n".join(page_texts).strip()
+        if not merged:
+            raise RuntimeError("扫描件 PDF 未识别出任何文字")
+        return merged
+    finally:
+        try:
+            pdf.close()
+        except Exception:
+            pass
+
 
 def _parse_with_glm_ocr(data: bytes, ext: str) -> str:
     if not ZHIPU_API_KEY:
@@ -70,7 +132,13 @@ def parse_document(filename: str, data: bytes) -> str:
 
     if len(text.replace(" ", "")) > 50:
         return text
-    if ext in {".pdf", ".png", ".jpg", ".jpeg"}:
+    if ext == ".pdf":
+        print("检测到疑似扫描件 PDF，逐页渲染后触发智谱 OCR 降级...")
+        try:
+            return _parse_pdf_with_glm_ocr(data)
+        except Exception as exc:
+            raise RuntimeError(f"扫描件 PDF OCR 失败: {exc}")
+    if ext in {".png", ".jpg", ".jpeg"}:
         print("检测到疑似扫描件，触发智谱 OCR 降级...")
         return _parse_with_glm_ocr(data, ext)
     return text

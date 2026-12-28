@@ -74,6 +74,61 @@ def _is_refusal_answer(answer: str) -> bool:
     return False
 
 
+_LEADING_REFUSAL_PREFIXES = tuple(
+    sorted(
+        set(REFUSAL_HINTS)
+        | {
+            "未找到",
+            "未找到相关资料",
+            "未找到相关信息",
+            "未检索到相关内容",
+            "暂未检索到相关内容",
+            "知识库中未找到",
+            "无法根据现有资料回答",
+            "无法根据现有资料",
+            "根据现有资料无法回答",
+            "根据现有资料无法",
+            "无法回答",
+            "资料不足",
+            "不知道",
+            "未提及",
+        },
+        key=len,
+        reverse=True,
+    )
+)
+_CLAUSE_SPLIT_RE = re.compile(r"[。！？!?；;\n]|[，,]")
+_CONJUNCTION_RE = re.compile(r"^(?:不过|但是|然而|但|只是|另外|此外|同时|而且|且|而)[，,、\s]*")
+
+
+def _strip_leading_refusal(answer: str) -> tuple[str, bool]:
+    """拒答一致性（方案：去掉开头拒答句后按正常回答处理）。
+
+    回答以“未找到 / 无法根据现有资料回答”等拒答句开头时：
+    - 若后面还有实质内容，去掉开头拒答句（及转折词）后按正常回答处理；
+    - 若去掉后无实质内容（纯拒答），返回空串，由调用方按拒答处理。
+    """
+    text = (answer or "").strip()
+    stripped_any = False
+    for _ in range(3):
+        prefix = next(
+            (p for p in _LEADING_REFUSAL_PREFIXES if p and text.startswith(p)), None
+        )
+        if not prefix:
+            break
+        stripped_any = True
+        rest = text[len(prefix):]
+        match = _CLAUSE_SPLIT_RE.search(rest)
+        if match:
+            rest = rest[match.end():]
+        rest = rest.lstrip(" \t\r\n，,、:：。.!！?？")
+        rest = _CONJUNCTION_RE.sub("", rest).strip()
+        if not _normalize_refusal_text(rest):
+            return "", True
+        text = rest
+    return text, stripped_any
+
+
 def _is_chitchat(question: str) -> bool:
     """寒暄/闲聊识别：仅对短句判断，避免误伤“你好，请问报销流程是什么”。"""
     normalized = _PUNCT_RE.sub("", (question or "").lower())
@@ -287,6 +342,11 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
     for hit in suspicious_hits:
         hit["score"] = float(hit.get("score") or 0.0) * SUSPICIOUS_SCORE_FACTOR
 
+    # 审计口径：只要本次检索召回的 hits 中存在 injection_suspected=true，
+    # 无论是否被剔除/是否进入 sources，injection_flag 都记 true；
+    # 寒暄（不检索）、无命中、正常无注入问答为 false。
+    injection_flag = bool(suspicious_hits)
+
     # 隔离策略：有正常片段时只用正常片段；全部可疑时降权保留作为兜底，不直接拒答
     hits = clean_hits if clean_hits else suspicious_hits
 
@@ -303,13 +363,12 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
             citations=[],
             is_refusal=True,
             started_at=started_at,
-            injection_flag=False,
+            injection_flag=injection_flag,
         )
         return {"answer": refusal_answer, "sources": []}
 
     blocks = []
     base_sources = []
-    base_source_suspicious = []
     recalled_chunks = []
     for index, hit in enumerate(hits, start=1):
         payload = hit.get("payload") or {}
@@ -332,7 +391,6 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
             "text": text,
         }
         base_sources.append(source)
-        base_source_suspicious.append(block_suspicious)
         recalled_chunks.append({
             **source,
             "version": payload.get("version"),
@@ -354,13 +412,17 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=500, detail=f"大模型调用失败: {exc}")
 
     # 保证 answer 始终是纯文本字符串，前端无需再做 Markdown 渲染
-    answer = answer if isinstance(answer, str) else str(answer)
+    raw_answer = answer if isinstance(answer, str) else str(answer)
+    # 拒答一致性：去掉开头拒答句；若剩余无实质内容则仍按纯拒答处理（沿用原文）
+    answer, had_refusal_prefix = _strip_leading_refusal(raw_answer)
+    if had_refusal_prefix and not _normalize_refusal_text(answer):
+        answer = raw_answer
+
     # 引用强制对齐：越界 [n] 直接删除
     answer = _align_citations(answer, len(base_sources))
 
     is_refusal = _is_refusal_answer(answer)
     final_sources = []
-    injection_flag = False
     if is_refusal:
         # 拒答：sources=[]、不写引用、不补 [n]
         answer = _align_citations(answer, 0)
@@ -379,8 +441,6 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
                     f"[{new}]" for new in range(1, len(selected_indices) + 1)
                 )
         final_sources = [base_sources[index - 1] for index in selected_indices]
-        # 只有本次实际引用/匹配到的片段里包含可疑片段，才把审计 injection_flag 置 true
-        injection_flag = any(base_source_suspicious[index - 1] for index in selected_indices)
 
     try:
         conn = _db_connection()

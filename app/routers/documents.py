@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 import psycopg2.extras
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from minio.error import S3Error
 from qdrant_client.http import models as qm
 
@@ -358,6 +358,57 @@ def preview_document(
     disposition = "attachment" if download else "inline"
     headers = {"Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(filename)}"}
     return StreamingResponse(io.BytesIO(data), media_type=media_type, headers=headers)
+
+
+@router.get("/api/documents/{doc_id}/preview_text")
+def preview_document_text(doc_id: str, current_user: dict = Depends(get_current_user)):
+    """在线文本预览：docx（及 txt/md）用 MarkItDown 解析为纯文本返回；PDF/图片仍走原文件流接口。"""
+    exists, doc_department = _get_document_department_info(doc_id)
+    if not exists:
+        raise HTTPException(status_code=404, detail="文档不存在")
+    if doc_department is None:
+        _cleanup_single_orphan_document(doc_id)
+        raise HTTPException(status_code=403, detail="无权访问该文档")
+    if doc_department != current_user["department_id"]:
+        raise HTTPException(status_code=403, detail="无权访问其他部门的文档")
+
+    try:
+        objects = list(
+            minio_client.list_objects(MINIO_BUCKET, prefix=f"{doc_id}/", recursive=True)
+        )
+    except S3Error as exc:
+        raise HTTPException(status_code=500, detail=f"MinIO 读取失败: {exc}")
+    if not objects:
+        raise HTTPException(status_code=404, detail="文档不存在")
+
+    obj = objects[0]
+    filename = obj.object_name.split("/", 1)[1] if "/" in obj.object_name else obj.object_name
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in {".docx", ".txt", ".md", ".markdown"}:
+        raise HTTPException(
+            status_code=400,
+            detail="该文件格式不支持文本预览，请使用原文件流接口 /api/documents/{doc_id} 预览或下载",
+        )
+
+    try:
+        response = minio_client.get_object(MINIO_BUCKET, obj.object_name)
+        try:
+            data = response.read()
+        finally:
+            response.close()
+            response.release_conn()
+    except S3Error as exc:
+        raise HTTPException(status_code=500, detail=f"MinIO 读取失败: {exc}")
+
+    try:
+        text = parse_document(filename, data)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"文档文本解析失败: {exc}")
+
+    if not text or not text.strip():
+        raise HTTPException(status_code=422, detail="文档文本解析结果为空")
+
+    return Response(content=text, media_type="text/plain")
 
 
 def _index_previous_version(doc_id: str, filename: str, department_id: int, version: int) -> dict:

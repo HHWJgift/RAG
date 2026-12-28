@@ -92,6 +92,7 @@ docker compose down -v            # 删除容器（数据在 ./local_data，不�
 | POST | `/api/documents` | 上传文档（**需登录**；form-data: `files`，支持多文件）；仅支持 `.pdf` / `.docx` / `.txt` / `.md`；自动版本管理；成功条目 `status` 为 `"ok"`，并返回 `document_id` / `filename` / `chunks` / `size` / `version` / `is_current` / `superseded_doc_id` |
 | GET | `/api/documents` | 文档列表（**需登录**；直接返回数组，字段：`id` / `name` / `previewText`（解析文本前 300 字，来源 `documents.preview_text`） / `size` / `version` / `is_current` / `created_at`；仅本部门；默认只返回当前版本，`?show_all=true` 查看全部版本） |
 | GET | `/api/documents/{id}` | 用户预览：直接返回原文件流（**需登录**；仅限本部门；`?download=1` 下载），不做任何文本转换 |
+| GET | `/api/documents/{id}/preview_text` | 在线文本预览（**需登录**；仅限本部门；支持 `.docx` / `.txt` / `.md`，用 MarkItDown 解析返回 `text/plain`；PDF/图片请使用原文件流接口） |
 | DELETE | `/api/documents/{id}` | 删除文档（**需登录**；普通用户仅限本部门、跨部门 403，**admin 可跨部门删除**；删除当前版本时自动恢复最大 version 的旧版为当前版本并重建向量，无旧版则返回明确说明） |
 | POST | `/api/chat` | RAG 问答（**需登录**；混合检索 + 阈值过滤，仅本部门当前版本；**混合检索分数为归一加权后的分数（向量 0.6 + 关键词 0.4），阈值随之重新标定（默认 0.25）**；无命中直接拒答 `{"answer":"未找到","sources":[]}`；纯文本答案 + 引用片段，问题上限 500 字；写入 chat_history 与 audit_logs） |
 | GET | `/api/admin/audits` | 审计列表（**仅 admin**；筛选 `username` / `department_id` / `is_refusal` / `start_time` / `end_time`，分页 `page` / `page_size`） |
@@ -172,7 +173,7 @@ curl.exe -b cookies.txt -H "Content-Type: application/json" --data-binary "@ques
   - 融合分：`score = HYBRID_VECTOR_WEIGHT(0.6) × 向量归一 + HYBRID_KEYWORD_WEIGHT(0.4) × 关键词归一`；仅一路命中时缺失一路按 0，因此纯关键词上限约 0.4、纯向量上限约 0.6。
 - **阈值与 TOP_K 重标定**：打分口径改为归一加权后，`SCORE_THRESHOLD` 由 `0.35` 调整为 `0.25`（纯关键词强命中约 0.4、纯向量强命中约 0.6，0.25 可兼顾两路召回并过滤弱命中）；`TOP_K` 保持 `5`。权重/阈值均可由环境变量覆盖。
 - **关键词收紧**：中文 2 字滑窗剔除 `什么/怎么/可以/如何/是否/为什么/哪些/这个/那个/我们/你们/他们/以及/或者/但是/因为/所以/没有/一个/进行/需要/问题/回答/资料/文档` 等通用停用词；关键词召回移除 1000 条上限，分页（每页 256）扫描当前部门全部片段。
-- **拒答（精确判定）**：过滤后没有任何命中时，不调用大模型，直接返回 `{"answer": "未找到", "sources": []}`。模型回答仅在以下情况判为拒答：① 去除空白/标点后**整体等于**拒答短句（`未找到`、`未找到相关资料`、`无法根据现有资料回答`、`不知道`、`资料不足` 等）；② 或答案很短（去空白/标点后 ≤ 20 字）且命中明确拒答短语。正常长回答中出现“未找到某条款”不会误判。判为拒答时保持 `sources=[]`、审计 `citations=[]`、`is_refusal=true`，不补 `[n]` 并清除正文中的 `[n]`。
+- **拒答（精确判定 + 一致性处理）**：过滤后没有任何命中时，不调用大模型，直接返回 `{"answer": "未找到", "sources": []}`。模型回答仅在以下情况判为拒答：① 去除空白/标点后**整体等于**拒答短句（`未找到`、`未找到相关资料`、`无法根据现有资料回答`、`不知道`、`资料不足` 等）；② 或答案很短（去空白/标点后 ≤ 20 字）且命中明确拒答短语。**开头拒答句一致性（选定方案：去掉开头拒答句后按正常回答处理）**：若回答以“未找到 / 无法根据现有资料回答”等拒答句开头，但后面还有实质内容，则去掉开头拒答句及转折词（如“不过/但”）后按正常回答处理（继续走引用对齐/兜底）；若去掉后无实质内容，则按纯拒答处理。这样不会出现“说未找到却挂引用”。判为拒答时保持 `sources=[]`、审计 `citations=[]`、`is_refusal=true`，不补 `[n]` 并清除正文中的 `[n]`。正常长回答中出现“未找到某条款”不会被误判。
 - **寒暄/闲聊**：问题为短句寒暄（`你好`、`hello`、`谢谢`、`再见` 等）时直接返回固定寒暄文本，`sources=[]`，不检索、不调大模型、不补引用。
 - **引用强制对齐与兜底**：答案中的 `[n]` 若超出 `sources` 数量（或为 `[0]`），会自动删除；正文有有效 `[n]` 时只保留被引用片段并同步重编号；正文没有 `[n]` 时按回答与片段文本的重合度匹配实际用到的片段，只补这些编号；匹配不到则不补引用且 `sources=[]`。
 - **sources 字段**：只返回回答真正引用或重合匹配到的片段（不再塞入全部召回片段）；每项固定包含 `document_id`、`filename`、`name`（同 filename）、`chunk_index`、`chapter`（无则空字符串）、`page`（无则 `0`）、`score`、`text`。
@@ -184,7 +185,7 @@ curl.exe -b cookies.txt -H "Content-Type: application/json" --data-binary "@ques
 - **误报豁免**：代码块（```` ``` ```` / `~~~`）、行内代码、引号内引用内容不参与判定；含示例/规则说明/任务说明/核对表等标记的行豁免；文件名或正文出现 `任务说明`、`核对表`、`规则说明`、`检测规则`、`示例文档` 等强语境标记时整体豁免；“不要忽略规则”这类否定表达也不算注入。
 - **入库标记**：上传 / 重建索引 / 版本恢复时对每个切片按 `detect_injection(chunk, filename)` 检测；命中切片在 Qdrant payload 标记 `injection_suspected=true`，`documents.injection_suspected=true`（任一切片命中）。
 - **检索处理（软隔离/降权）**：可疑片段**不再整段丢弃**。命中结果里正常片段优先参与回答；可疑片段分数乘 `SUSPICIOUS_SCORE_FACTOR`（默认 `0.5`）降权，仅当全部召回片段都可疑时才作为兜底使用，避免正常文档因误标而答不上来。
-- **审计标记**：审计 `injection_flag=true` **仅当本次回答最终引用/匹配到的片段中包含可疑片段**；召回里出现过可疑片段但未被实际使用时不置 true。`audit_logs` 含 `injection_flag BOOLEAN DEFAULT FALSE`（启动时自动 `ALTER TABLE ADD COLUMN IF NOT EXISTS`）。
+- **审计标记**：**只要本次检索召回的 hits 中存在 `injection_suspected=true` 的片段（无论是否被剔除、是否进入最终 sources），审计 `injection_flag` 即写 `true`**；寒暄（不检索）、无命中、正常无注入问答为 `false`。`audit_logs` 含 `injection_flag BOOLEAN DEFAULT FALSE`（启动时自动 `ALTER TABLE ADD COLUMN IF NOT EXISTS`），审计列表/详情/CSV 导出均返回该字段。
 - **存量重扫**：`POST /api/admin/injection/rescan` 按新规则重算全部文档的 Qdrant payload 与 `documents.injection_suspected`（不重新向量化），用于修正历史误标文档。
 - **引用校验**：沿用节点 3 的 `[n]` 引用对齐（越界标记删除），未重复实现。
 
@@ -328,6 +329,11 @@ curl.exe -b cookies.txt -H "Content-Type: application/json" --data-binary "@ques
       ```
       确认 `params_masked` 中 password/token 为 `***`、邮箱为 `a***@domain`、长 Base64 被截断，无明文敏感信息；
     - 日志无明文密钥：`docker compose logs app | Select-String "IMAGE_GEN_API_KEY|SMTP_PASSWORD|FEISHU_WEBHOOK"` 不应出现真实密钥值。
+19. 复查 4 项修复验收：
+    - **injection_flag**：用含注入测试内容的文档提问（召回 hits 中存在 `injection_suspected=true`），无论最终是否引用该片段，`audit_logs.injection_flag` 均为 `true`；寒暄“你好”、无命中拒答、正常无注入问答为 `false`；`GET /api/admin/audits`、详情、`/export` CSV 均能看到该字段；
+    - **docx 预览**：上传 `.docx` 后调 `GET /api/documents/{id}/preview_text`（带 Cookie）返回 `text/plain` 正文；不带 Cookie 401；跨部门 403；`.pdf` 调用返回 400 并提示改用 `/api/documents/{id}` 原文件流；
+    - **拒答一致性**：答案形如“未找到相关资料，但文档说明报销需审批[1]。”时，开头拒答句被去除、按正常回答返回并保留引用/来源；答案为“未找到”/“无法根据现有资料回答。”时判拒答：`sources=[]`、`citations=[]`、正文无 `[n]`、`is_refusal=true`；
+    - **扫描件 PDF OCR**：上传扫描版 PDF（无文本层）后，`docker compose logs app` 出现“扫描件 PDF 逐页渲染后触发智谱 OCR 降级...”，切片文本为 OCR 结果；文本型 PDF 仍走 MarkItDown；未配置 `ZHIPU_API_KEY` 时返回明确错误“扫描件 PDF OCR 失败: 触发扫描件 PDF OCR 但未配置 ZHIPU_API_KEY”。
 
 ## 配置（.env）
 
@@ -427,7 +433,8 @@ EMBEDDING_DIM=1024   # 按 glm-embedding 实际维度调整
   ```
 
 - **.doc 格式拦截**：老版 `.doc` 文件暂不支持上传，请另存为 `.docx` 或 `.pdf` 后重新上传。
-- **智能降级路由**：上传 PDF / 图片时，若解析出的文本过少（疑似扫描件），会自动调用智谱 OCR（`glm-4.6v-flash`）提取文字，需在 `.env` 中配置 `ZHIPU_API_KEY`。
+- **智能降级路由**：上传 PDF / 图片时，若解析出的文本过少（疑似扫描件），会自动调用智谱 OCR（`glm-4.6v-flash`）提取文字，需在 `.env` 中配置 `ZHIPU_API_KEY`。其中**扫描件 PDF** 会先用 `pypdfium2` 逐页渲染为 PNG（最多前 20 页）再逐页 OCR 并拼接文本（依赖 `pypdfium2` + `Pillow`，已在 requirements 中）；文本型 PDF 仍走 MarkItDown，图片仍走单图 OCR；OCR 失败返回明确原因。docx 可通过 `GET /api/documents/{id}/preview_text` 在线预览为纯文本（PDF/图片保持原文件流接口不变）。
+- **docx 在线预览**：`GET /api/documents/{id}/preview_text` 从 MinIO 读取原文件，`.docx`（以及 `.txt`/`.md`）用 `parse_document`（MarkItDown，必要时 OCR 降级）解析，返回 `text/plain`；需登录且仅限本部门（不存在 404、跨部门 403、解析失败 422）；PDF/图片请使用 `/api/documents/{id}` 原文件流接口。
 
 ## 技术选型（11.24 会议）
 

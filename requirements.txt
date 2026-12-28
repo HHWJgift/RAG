@@ -9,3 +9,5 @@ qdrant-client
 httpx
 bcrypt
 openpyxl
+pypdfium2
+Pillow
