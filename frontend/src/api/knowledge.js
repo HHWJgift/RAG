@@ -62,6 +62,8 @@ export const api = {
   deleteDocument: (id) => http.delete(`/documents/${id}`),
   getDocument: (id, download = false) =>
     http.get(`/documents/${id}`, { params: { download }, responseType: 'blob' }),
+  // docx 在线预览：后端解析出正文文本，前端直接展示
+  getDocumentPreview: (id) => http.get(`/documents/${id}/preview`),
   // 问答耗时可能达到几十秒，单独放宽超时；其他接口仍用全局 15 秒
   askQuestion: (question, top_k = DEFAULT_TOP_K) =>
     http.post('/chat', { question, top_k }, { timeout: 120000 }),
@@ -191,6 +193,16 @@ const MOCK_DOCUMENTS = [
     version: 1,
     is_current: false,
     created_at: '2025-12-01T09:00:00Z'
+  },
+  {
+    id: 4,
+    name: '企业知识库MVP核对表.docx',
+    previewText:
+      '企业知识库 MVP 缺口核对表：\n\n1. 登录与部门隔离；\n2. 文档上传与版本管理；\n3. 混合检索与阈值拒答；\n4. 引用校验与防注入；\n5. 审计与后台管理。',
+    size: 2400,
+    version: 1,
+    is_current: true,
+    created_at: '2026-01-05T09:00:00Z'
   }
 ]
 
@@ -331,6 +343,18 @@ export const mock = {
     return new Blob([doc?.previewText || '模拟文档内容'], {
       type: 'text/plain;charset=utf-8'
     })
+  },
+
+  getDocumentPreview: async (id) => {
+    const doc = MOCK_DOCUMENTS.find((item) => String(item.id) === String(id))
+    return {
+      document_id: Number(id),
+      filename: doc?.name || '示例.docx',
+      content_type: 'text/plain',
+      text:
+        doc?.previewText ||
+        '这是 DOCX 文档解析后的正文内容。\n\n第一段：报销需要填写申请单，票据需经部门负责人审批。\n第二段：审批完成后交由财务复核，复核通过后执行打款。'
+    }
   },
 
   askQuestion: async () => {

@@ -33,16 +33,22 @@ export function usePreview(showToast = () => {}) {
     resetPreview()
     previewLoading.value = true
     try {
-      const blob = USE_MOCK ? await mock.getDocument(doc.id) : await api.getDocument(doc.id)
-      const type = String(blob?.type || '')
-      const isDocx = /\.docx$/i.test(String(doc?.name || '')) || type.includes('wordprocessingml')
+      const name = String(doc?.name || '')
+      const isDocx = /\.docx$/i.test(name)
       if (isDocx) {
-        // docx 是 zip 压缩包，按纯文本读会出现 PK... 乱码，改为提示下载
-        previewError.value = 'DOCX 暂不支持在线预览，请点击「下载」查看文件内容'
-      } else if (type.includes('pdf') || type.startsWith('image/')) {
-        previewUrl.value = URL.createObjectURL(blob)
+        // docx 是 zip 压缩包，按纯文本读会乱码；改由后端解析成正文后在线展示
+        const res = USE_MOCK
+          ? await mock.getDocumentPreview(doc.id)
+          : await api.getDocumentPreview(doc.id)
+        previewContent.value = res?.text || '（该文档未解析出正文内容）'
       } else {
-        previewContent.value = typeof blob?.text === 'function' ? await blob.text() : String(blob || '')
+        const blob = USE_MOCK ? await mock.getDocument(doc.id) : await api.getDocument(doc.id)
+        const type = String(blob?.type || '')
+        if (type.includes('pdf') || type.startsWith('image/')) {
+          previewUrl.value = URL.createObjectURL(blob)
+        } else {
+          previewContent.value = typeof blob?.text === 'function' ? await blob.text() : String(blob || '')
+        }
       }
     } catch (err) {
       console.error(err)
