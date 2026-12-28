@@ -30,6 +30,13 @@
           </option>
         </select>
       </label>
+      <label class="topk-label">
+        模式
+        <select v-model="retrievalMode" aria-label="检索模式">
+          <option value="rag">RAG</option>
+          <option value="graphrag">GraphRAG</option>
+        </select>
+      </label>
       <button type="submit" class="primary-btn" :disabled="loading">
         {{ loading ? '检索中…' : '测试检索' }}
       </button>
@@ -39,10 +46,26 @@
     <div v-else-if="loading" class="admin-state">检索中…</div>
     <template v-else-if="result">
       <div class="meta">
-        问题：{{ result.question }} · top_k={{ result.top_k }} · 阈值={{ result.score_threshold }}
+        问题：{{ result.question }} · top_k={{ result.top_k }} · 模式={{ result.retrieval_mode || 'rag' }}
+        <template v-if="result.retrieval_mode !== 'graphrag'"> · 阈值={{ result.score_threshold }}</template>
         · 命中 {{ result.hits.length }} 个片段
       </div>
-      <div class="table-wrap">
+      <div v-if="result.retrieval_mode === 'graphrag'" class="graph-result">
+        <div class="graph-block">
+          <strong>命中节点（{{ result.graph_hits?.nodes?.length || 0 }}）：</strong>
+          <span class="graph-chip" v-for="n in result.graph_hits?.nodes || []" :key="n.id">
+            {{ n.name }}（{{ n.entity_type }}）
+          </span>
+        </div>
+        <div class="graph-block" v-if="result.graph_hits?.relations?.length">
+          <strong>关系路径（{{ result.graph_hits.relations.length }}）：</strong>
+          <span class="graph-chip" v-for="(r, i) in result.graph_hits.relations" :key="i">
+            {{ r.from }} —[{{ r.relation_type }}]→ {{ r.to }}
+          </span>
+        </div>
+        <div v-if="!result.graph_hits?.nodes?.length" class="empty">未命中任何图谱节点</div>
+      </div>
+      <div class="table-wrap" v-else>
         <table>
           <thead>
             <tr>
@@ -92,6 +115,7 @@ import { api, DEFAULT_TOP_K, getErrorMessage, mock, USE_MOCK } from '../api/know
 const question = ref('')
 const topK = ref(DEFAULT_TOP_K)
 const departmentId = ref(null)
+const retrievalMode = ref('rag')
 const departments = ref([])
 const result = ref(null)
 const error = ref('')
@@ -116,7 +140,7 @@ async function runDebug() {
   loading.value = true
   error.value = ''
   try {
-    const payload = { question: question.value.trim(), top_k: topK.value }
+    const payload = { question: question.value.trim(), top_k: topK.value, retrieval_mode: retrievalMode.value }
     if (departmentId.value != null) payload.department_id = departmentId.value
     result.value = USE_MOCK
       ? await mock.debugRetrieval(payload)
@@ -182,5 +206,32 @@ onMounted(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: #475569;
+}
+.graph-result {
+  background: #fff;
+  border: 1px solid #eef1f6;
+  border-radius: 16px;
+  padding: 16px 20px;
+  margin-bottom: 16px;
+  font-size: 13px;
+}
+.graph-block {
+  margin-bottom: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.graph-block:last-child {
+  margin-bottom: 0;
+}
+.graph-chip {
+  display: inline-block;
+  background: #eff6ff;
+  border: 1px solid #dbeafe;
+  color: #1e40af;
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 12px;
 }
 </style>

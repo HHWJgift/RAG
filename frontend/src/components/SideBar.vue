@@ -143,6 +143,7 @@
         <div class="user-dropdown" role="menu">
           <template v-if="isAdmin">
             <div class="dropdown-item" role="menuitem" tabindex="0" @click="goAdmin('audits')" @keydown.enter="goAdmin('audits')">📋 审计管理</div>
+            <div class="dropdown-item" role="menuitem" tabindex="0" @click="goAdmin('graph')" @keydown.enter="goAdmin('graph')">🕸 知识图谱</div>
             <div class="dropdown-item" role="menuitem" tabindex="0" @click="goAdmin('documents')" @keydown.enter="goAdmin('documents')">🛠 管理后台</div>
             <div class="dropdown-sep"></div>
           </template>
@@ -190,6 +191,7 @@ const {
 
 const ADMIN_ROUTES = {
   audits: '/admin/audits',
+  graph: '/admin/graph',
   documents: '/admin/documents'
 }
 

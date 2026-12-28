@@ -12,6 +12,22 @@
         </div>
       </div>
       <div class="header-right">
+        <div class="mode-switch" role="group" aria-label="检索模式">
+          <button
+            type="button"
+            class="mode-btn"
+            :class="{ active: retrievalMode === 'rag' }"
+            :aria-pressed="retrievalMode === 'rag'"
+            @click="retrievalMode = 'rag'"
+          >RAG</button>
+          <button
+            type="button"
+            class="mode-btn"
+            :class="{ active: retrievalMode === 'graphrag' }"
+            :aria-pressed="retrievalMode === 'graphrag'"
+            @click="retrievalMode = 'graphrag'"
+          >GraphRAG</button>
+        </div>
         <span
           class="icon-btn"
           role="button"
@@ -66,6 +82,27 @@
             <span class="source-label">来源</span>
             {{ formatSources(msg.sources) }}
           </div>
+          <div v-if="msg.graph_provenance" class="graph-trace">
+            <details>
+              <summary>📌 图谱溯源（{{ msg.graph_provenance.nodes?.length || 0 }} 个节点 · {{ msg.graph_provenance.relations?.length || 0 }} 条关系）</summary>
+              <div class="trace-block">
+                <strong>经过节点：</strong>
+                <span class="trace-chip" v-for="n in msg.graph_provenance.nodes" :key="n.id">
+                  {{ n.name }}（{{ n.entity_type }}）
+                </span>
+              </div>
+              <div class="trace-block" v-if="msg.graph_provenance.relations?.length">
+                <strong>关系路径：</strong>
+                <span class="trace-chip" v-for="(r, i) in msg.graph_provenance.relations" :key="i">
+                  {{ r.from }} —[{{ r.relation_type }}]→ {{ r.to }}
+                </span>
+              </div>
+              <div class="trace-block" v-if="msg.graph_provenance.source_docs?.length">
+                <strong>来源文档：</strong>
+                <span class="trace-chip" v-for="doc in msg.graph_provenance.source_docs" :key="doc">{{ doc }}</span>
+              </div>
+            </details>
+          </div>
         </div>
       </div>
 
@@ -119,6 +156,7 @@ const {
   requestFailed,
   messages,
   isOnline,
+  retrievalMode,
   openToolPanel,
   openSearch,
   formatSources,
@@ -195,6 +233,55 @@ const {
   display: flex;
   align-items: center;
   gap: 14px;
+}
+.mode-switch {
+  display: inline-flex;
+  background: #f1f5f9;
+  border-radius: 10px;
+  padding: 3px;
+  gap: 2px;
+}
+.mode-btn {
+  border: none;
+  background: transparent;
+  color: #64748b;
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+.mode-btn.active {
+  background: #fff;
+  color: #2563eb;
+  font-weight: 600;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+.graph-trace {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #475569;
+}
+.graph-trace summary {
+  cursor: pointer;
+  color: #2563eb;
+  font-weight: 500;
+}
+.trace-block {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.trace-chip {
+  display: inline-block;
+  background: #eff6ff;
+  border: 1px solid #dbeafe;
+  color: #1e40af;
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 11px;
 }
 .icon-btn {
   width: 38px;

@@ -23,6 +23,7 @@ const items = [
   { path: '/admin/documents', label: '文档管理' },
   { path: '/admin/retrieval', label: '测试提问看召回' },
   { path: '/admin/users', label: '权限设置' },
+  { path: '/admin/graph', label: '知识图谱' },
   { path: '/admin/audits', label: '审计管理' }
 ]
 </script>
