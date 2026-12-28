@@ -80,6 +80,20 @@ def init_postgres() -> None:
                         "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
                     )
                     cursor.execute("ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS injection_flag BOOLEAN DEFAULT FALSE")
+                    cursor.execute(
+                        "CREATE TABLE IF NOT EXISTS tool_call_logs ("
+                        "id SERIAL PRIMARY KEY, "
+                        "tool_name VARCHAR(64), "
+                        "user_id INT, "
+                        "username VARCHAR(64), "
+                        "department_id INT, "
+                        "params_masked JSONB, "
+                        "latency_ms INT, "
+                        "success BOOLEAN DEFAULT FALSE, "
+                        "error TEXT, "
+                        "result_summary TEXT, "
+                        "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
+                    )
                 conn.commit()
             finally:
                 conn.close()

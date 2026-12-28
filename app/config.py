@@ -151,3 +151,38 @@ OCR_MIME_TYPES = {
     ".jpeg": "image/jpeg",
     ".pdf": "application/pdf",
 }
+
+# ===== 工具集配置（均由环境变量覆盖；密钥不写死、不写日志） =====
+# 文生图
+IMAGE_GEN_API_URL = os.getenv("IMAGE_GEN_API_URL", "")
+IMAGE_GEN_API_KEY = os.getenv("IMAGE_GEN_API_KEY", "")
+IMAGE_GEN_MODEL = os.getenv("IMAGE_GEN_MODEL", "")
+TOOL_TEXT_TO_IMAGE_TIMEOUT = float(os.getenv("TOOL_TEXT_TO_IMAGE_TIMEOUT", "60"))
+
+# 飞书机器人（自定义机器人 Webhook）
+FEISHU_WEBHOOK_URL = os.getenv("FEISHU_WEBHOOK_URL", "")
+FEISHU_WEBHOOK_SECRET = os.getenv("FEISHU_WEBHOOK_SECRET", "")
+TOOL_FEISHU_TIMEOUT = float(os.getenv("TOOL_FEISHU_TIMEOUT", "15"))
+TOOL_FEISHU_RATE_LIMIT_PER_MIN = int(os.getenv("TOOL_FEISHU_RATE_LIMIT_PER_MIN", "10"))
+
+# SMTP 邮件
+SMTP_HOST = os.getenv("SMTP_HOST", "")
+SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+SMTP_USER = os.getenv("SMTP_USER", "")
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
+SMTP_FROM = os.getenv("SMTP_FROM", "")
+SMTP_USE_TLS = os.getenv("SMTP_USE_TLS", "true").lower() == "true"
+SMTP_USE_SSL = os.getenv("SMTP_USE_SSL", "false").lower() == "true"
+TOOL_EMAIL_TIMEOUT = float(os.getenv("TOOL_EMAIL_TIMEOUT", "20"))
+TOOL_EMAIL_RATE_LIMIT_PER_MIN = int(os.getenv("TOOL_EMAIL_RATE_LIMIT_PER_MIN", "5"))
+TOOL_EMAIL_MAX_RECIPIENTS = int(os.getenv("TOOL_EMAIL_MAX_RECIPIENTS", "20"))
+TOOL_EMAIL_MAX_ATTACHMENTS = int(os.getenv("TOOL_EMAIL_MAX_ATTACHMENTS", "5"))
+
+# 工具执行/文件/web 提取限制
+TOOL_DATA_FILE_TIMEOUT = float(os.getenv("TOOL_DATA_FILE_TIMEOUT", "30"))
+TOOL_WEB_TIMEOUT = float(os.getenv("TOOL_WEB_TIMEOUT", "15"))
+TOOL_FLOWCHART_TIMEOUT = float(os.getenv("TOOL_FLOWCHART_TIMEOUT", "5"))
+TOOL_FILE_MAX_BYTES = int(os.getenv("TOOL_FILE_MAX_BYTES", str(2 * 1024 * 1024)))
+TOOL_FILE_MAX_ROWS = int(os.getenv("TOOL_FILE_MAX_ROWS", "2000"))
+TOOL_WEB_MAX_BYTES = int(os.getenv("TOOL_WEB_MAX_BYTES", str(2 * 1024 * 1024)))
+TOOL_WEB_MAX_CHARS = int(os.getenv("TOOL_WEB_MAX_CHARS", "5000"))

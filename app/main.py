@@ -24,6 +24,7 @@ from app.routers.admin import router as admin_router
 from app.routers.audit import router as audit_router
 from app.routers.chat import router as chat_router
 from app.routers.documents import cleanup_orphan_documents, router as documents_router
+from app.routers.tools import router as tools_router
 from app.schemas import LoginRequest
 from app.security import _verify_password, get_current_user
 from app.services.storage import minio_client
@@ -188,3 +189,4 @@ app.include_router(documents_router)
 app.include_router(chat_router)
 app.include_router(audit_router)
 app.include_router(admin_router)
+app.include_router(tools_router)

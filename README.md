@@ -105,6 +105,8 @@ docker compose down -v            # 删除容器（数据在 ./local_data，不�
 | PATCH | `/api/admin/users/{id}` | 修改用户 `role` / `department_id`（**仅 admin**；不能修改自己，否则 403） |
 | POST | `/api/admin/documents/{id}/restore` | 把历史版本恢复为当前生效版本（**仅 admin**，普通用户 403；重建该版本向量并取消其他版本的 `is_current`） |
 | POST | `/api/admin/injection/rescan` | 重扫存量文档的注入标记（**仅 admin**，普通用户 403；重算 Qdrant payload 与 `documents.injection_suspected`） |
+| GET | `/api/tools` | 工具清单及参数定义（**需登录**，未登录 401） |
+| POST | `/api/tools/{name}/invoke` | 调用工具（**需登录**，未登录 401；未配置凭证返回明确错误；工具调用审计已入库 `tool_call_logs`） |
 
 上传与问答示例（Windows 下中文请用 UTF-8 文件，避免 GBK 乱码）：
 
@@ -185,6 +187,27 @@ curl.exe -b cookies.txt -H "Content-Type: application/json" --data-binary "@ques
 - **审计标记**：审计 `injection_flag=true` **仅当本次回答最终引用/匹配到的片段中包含可疑片段**；召回里出现过可疑片段但未被实际使用时不置 true。`audit_logs` 含 `injection_flag BOOLEAN DEFAULT FALSE`（启动时自动 `ALTER TABLE ADD COLUMN IF NOT EXISTS`）。
 - **存量重扫**：`POST /api/admin/injection/rescan` 按新规则重算全部文档的 Qdrant payload 与 `documents.injection_suspected`（不重新向量化），用于修正历史误标文档。
 - **引用校验**：沿用节点 3 的 `[n]` 引用对齐（越界标记删除），未重复实现。
+
+## 工具集（Tools）
+
+- **注册中心与统一调用层**（`app/services/tools/registry.py`）：每个工具登记 `name / description / params(name,type,required,description) / timeout / requires_credentials / rate_limit_per_min`；调用层统一处理登录校验、参数校验、凭证检查、频次限制、超时控制、异常捕获、错误脱敏、部门上下文与调用审计。新增工具只需在 `app/services/tools/` 新增实现并登记到 `_build_registry()`，不改调用层与前端主流程。
+- **接口**：
+  - `GET /api/tools`：返回工具清单及参数定义（需登录，未登录 401）。
+  - `POST /api/tools/{name}/invoke`：执行工具（需登录）；请求体支持 `{"params": {...}}` 或扁平 `{...}`。成功返回 `{"tool","success":true,"result","latency_ms"}`；工具级失败（未配置凭证 / 超时 / 频次限制 / 执行失败）返回 `{"tool","success":false,"error","latency_ms"}`；未知工具 404；参数校验失败 400。
+- **6 类工具**：
+
+| 工具 | 说明 | 凭证（未配置时行为） | 关键参数 |
+|---|---|---|---|
+| `text_to_image` | 文生图 | `IMAGE_GEN_API_URL` / `IMAGE_GEN_API_KEY`（缺失返回明确错误） | `prompt`(必填)、`size`、`n`(1~4) |
+| `data_file` | 解析 CSV/Excel（.csv/.xlsx），统计/筛选/汇总 | 无 | `filename`、`content_base64`(必填)、`action`(profile/filter/aggregate)、`column`、`operator`、`value`、`group_by`、`agg` |
+| `feishu` | 向飞书群机器人发消息 | `FEISHU_WEBHOOK_URL`（可选 `FEISHU_WEBHOOK_SECRET` 签名；缺失返回明确错误） | `message`(必填)、`target`、`msg_type` |
+| `email` | SMTP 发邮件（收件人/主题/正文/附件） | `SMTP_HOST` / `SMTP_USER` / `SMTP_PASSWORD`（缺失返回明确错误） | `to`(必填,逗号分隔)、`subject`(必填)、`body`(必填)、`attachments`([{filename,content_base64}]) |
+| `web_extract` | 抓取网页正文转干净文本 | 无 | `url`(必填；仅 http/https，禁止内网/保留地址) |
+| `flowchart` | 文本描述生成 Mermaid 或图数据（nodes/edges） | 无 | `description`(必填)、`format`(mermaid/graph) |
+
+- **安全与边界**：密钥/账号/模型地址只从环境变量读取，不写死、不进日志；审计参数中密码/token/secret 等 key 整体打码，邮箱/手机号部分打码，长文本截断；`web_extract` 仅允许 http/https，校验 DNS 解析结果并拦截 `127/10/172.16-31/192.168/169.254/0.0.0.0/localhost` 等内网保留地址，限制重定向次数与响应大小；每次调用受工具超时上限约束；`email`（默认 5 次/分）与 `feishu`（默认 10 次/分）按用户限频；文件大小/行数/超时/频次均可配置。
+- **调用审计**：每次调用写入独立表 `tool_call_logs`（与 `audit_logs` 分开）：`id / tool_name / user_id / username / department_id / params_masked / latency_ms / success / error / result_summary / created_at`；审计写入失败输出结构化日志，不阻断工具调用。
+- **配置项**：见下方「其他可调参数」中的 `IMAGE_GEN_*`、`FEISHU_*`、`SMTP_*`、`TOOL_*`。
 
 ## 管理员接口（role = admin）
 
@@ -287,6 +310,24 @@ curl.exe -b cookies.txt -H "Content-Type: application/json" --data-binary "@ques
     - 用含“什么/怎么/可以”等泛化词的问题调 debug，改后不再因这些停用词命中关键词召回；
     - 升级验证：上传 v1 → 上传 v2 成功时，`v1` 的 Qdrant 向量在 v2 写入后才被删除，检索只命中 v2；模拟新版本失败（如断网/向量服务不可用）时，`v1` 仍为 `is_current=true` 且可检索（`documents` 与 Qdrant 一致）；
     - 审计失败日志：临时让 PostgreSQL 不可用或制造写入失败后提问，`docker compose logs app` 应出现一行 JSON：`{"event": "audit_write_failed", "time": ..., "user_id": ..., "username": ..., "department_id": ..., "question": ..., "error": ...}`，接口仍正常返回。
+18. 第 2 步（工具集）验收：
+    - 权限：未带 Cookie 调 `GET /api/tools`、`POST /api/tools/flowchart/invoke` 均返回 401；
+    - `GET /api/tools`（登录后）返回 6 个工具及 `params` 定义（name/type/required/description）；
+    - flowchart 成功：
+      ```powershell
+      curl.exe -b a.txt -H "Content-Type: application/json" -d '{\"params\":{\"description\":\"用户登录->系统验证->进入首页\"}}' http://localhost:8000/api/tools/flowchart/invoke
+      ```
+      返回 `success=true`，`result.code` 为 Mermaid 流程代码；
+    - data_file 成功：小 CSV 转 Base64 后传 `filename=t.csv`、`action=aggregate`、`group_by=dept`、`column=salary`、`agg=sum` 返回分组汇总；失败：`.txt` 文件名 / 超过行数或大小限制返回 `success=false` 明确错误；
+    - web_extract 成功：公网 http/https URL 返回 `text`；失败：`http://127.0.0.1/`、`http://10.0.0.1/`、`http://169.254.169.254/`、`file:///etc/passwd` 被拦截；
+    - 凭证缺失：未配置环境变量时调 `text_to_image` / `feishu` / `email` 返回 `success=false`，`error` 明确指出缺哪个配置；
+    - 参数校验：缺少必填参数返回 400，未知工具返回 404；
+    - 审计字段：
+      ```bash
+      docker compose exec postgres psql -U root -d rag -c "SELECT id, tool_name, username, department_id, params_masked, success, error, result_summary, latency_ms FROM tool_call_logs ORDER BY id DESC LIMIT 5;"
+      ```
+      确认 `params_masked` 中 password/token 为 `***`、邮箱为 `a***@domain`、长 Base64 被截断，无明文敏感信息；
+    - 日志无明文密钥：`docker compose logs app | Select-String "IMAGE_GEN_API_KEY|SMTP_PASSWORD|FEISHU_WEBHOOK"` 不应出现真实密钥值。
 
 ## 配置（.env）
 
@@ -334,6 +375,14 @@ cp .env.example .env              # Windows PowerShell: Copy-Item .env.example .
 | `COOKIE_SECURE` | `false` | 登录 Cookie 是否带 `Secure`；本地 HTTP 用 `false`，HTTPS 生产用 `true` |
 | `CONFIG_VERSION` | `1.0.0` | 写入问答审计的配置版本标识 |
 | `OLLAMA_KEEP_ALIVE` | `24h` | Ollama 模型保持时长（`24h` 或 `-1` 常驻，避免闲置后首次提问变慢） |
+| `IMAGE_GEN_API_URL` / `IMAGE_GEN_API_KEY` / `IMAGE_GEN_MODEL` | 空 | 文生图服务地址 / 密钥 / 模型（未配置时 `text_to_image` 返回明确错误） |
+| `FEISHU_WEBHOOK_URL` / `FEISHU_WEBHOOK_SECRET` | 空 | 飞书自定义机器人 Webhook 与可选签名密钥（未配置时 `feishu` 返回明确错误） |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASSWORD` / `SMTP_FROM` / `SMTP_USE_TLS` / `SMTP_USE_SSL` | 空 / `587` / 空 / 空 / 空 / `true` / `false` | SMTP 邮件配置（未配置时 `email` 返回明确错误） |
+| `TOOL_TEXT_TO_IMAGE_TIMEOUT` / `TOOL_DATA_FILE_TIMEOUT` / `TOOL_FEISHU_TIMEOUT` / `TOOL_EMAIL_TIMEOUT` / `TOOL_WEB_TIMEOUT` / `TOOL_FLOWCHART_TIMEOUT` | `60 / 30 / 15 / 20 / 15 / 5`（秒） | 各工具超时上限 |
+| `TOOL_FILE_MAX_BYTES` / `TOOL_FILE_MAX_ROWS` | `2097152` / `2000` | 数据文件大小（字节）/ 行数上限 |
+| `TOOL_WEB_MAX_BYTES` / `TOOL_WEB_MAX_CHARS` | `2097152` / `5000` | `web_extract` 抓取字节上限 / 输出字符上限 |
+| `TOOL_EMAIL_RATE_LIMIT_PER_MIN` / `TOOL_FEISHU_RATE_LIMIT_PER_MIN` | `5` / `10` | email / feishu 每用户每分钟调用上限 |
+| `TOOL_EMAIL_MAX_RECIPIENTS` / `TOOL_EMAIL_MAX_ATTACHMENTS` | `20` / `5` | 邮件收件人 / 附件数量上限 |
 
 云端模式示例：
 
