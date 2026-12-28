@@ -9,7 +9,7 @@
 
     <AdminNav />
 
-    <form class="filters" @submit.prevent="loadDocuments">
+    <form class="filters" @submit.prevent="applyFilters">
       <input
         v-model="filters.department_id"
         type="number"
@@ -73,6 +73,13 @@
                 >
                   {{ restoring && restoringId === item.id ? '恢复中…' : '恢复为当前版本' }}
                 </button>
+                <button
+                  class="link-btn danger-link"
+                  :disabled="deleting"
+                  @click="askDelete(item)"
+                >
+                  删除
+                </button>
               </td>
             </tr>
             <tr v-if="data.items.length === 0">
@@ -88,6 +95,22 @@
         <button :disabled="data.page >= totalPages" @click="changePage(1)">下一页</button>
       </div>
     </template>
+
+    <div v-if="deleteTarget" class="modal-mask" @click.self="deleteTarget = null">
+      <div class="modal-box" role="dialog" aria-modal="true" aria-label="确认删除文档">
+        <div class="modal-head">⚠️ 确认删除</div>
+        <div class="modal-body">
+          <p>确定要删除文档「{{ deleteTarget.filename }}」？</p>
+          <p class="modal-warn">删除会同时清除知识库向量与全部历史版本，不可恢复。</p>
+        </div>
+        <div class="modal-foot">
+          <button class="ghost-btn" @click="deleteTarget = null">取消</button>
+          <button class="danger-btn" :disabled="deleting" @click="confirmDelete">
+            {{ deleting ? '删除中…' : '确认删除' }}
+          </button>
+        </div>
+      </div>
+    </div>
 
     <div v-if="reindexResult" class="result-card">
       <div class="detail-head">
@@ -118,15 +141,49 @@ const reindexing = ref(false)
 const restoring = ref(false)
 const restoringId = ref(null)
 const reindexResult = ref(null)
+const deleteTarget = ref(null)
+const deleting = ref(false)
 
 const totalPages = computed(() => Math.max(1, Math.ceil(data.total / data.page_size)))
 
+// 空筛选条件不发给后端，避免 department_id="" 触发 422
 function listParams() {
-  return {
-    department_id: filters.department_id,
-    keyword: filters.keyword,
+  const params = {
     page: filters.page,
     page_size: filters.page_size
+  }
+  if (filters.department_id !== '' && filters.department_id != null) {
+    params.department_id = filters.department_id
+  }
+  if (String(filters.keyword).trim()) params.keyword = String(filters.keyword).trim()
+  return params
+}
+
+// 点「查询」时页码回到第 1 页
+function applyFilters() {
+  filters.page = 1
+  loadDocuments()
+}
+
+function askDelete(item) {
+  deleteTarget.value = item
+  error.value = ''
+}
+
+async function confirmDelete() {
+  const target = deleteTarget.value
+  if (!target) return
+  deleting.value = true
+  error.value = ''
+  try {
+    if (USE_MOCK) await mock.deleteDocument(target.id)
+    else await api.deleteDocument(target.id)
+    deleteTarget.value = null
+    await loadDocuments()
+  } catch (err) {
+    error.value = getErrorMessage(err, '删除失败')
+  } finally {
+    deleting.value = false
   }
 }
 
@@ -206,3 +263,67 @@ onMounted(loadDocuments)
 </script>
 
 <style src="./admin-shared.css"></style>
+
+<style scoped>
+.danger-link {
+  color: #dc2626;
+}
+.danger-link:hover {
+  text-decoration: underline;
+}
+.modal-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 120;
+}
+.modal-box {
+  width: 380px;
+  max-width: calc(100vw - 32px);
+  background: #fff;
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.2);
+}
+.modal-head {
+  padding: 16px 20px;
+  font-weight: 600;
+  font-size: 16px;
+  border-bottom: 1px solid #eef1f6;
+}
+.modal-body {
+  padding: 20px;
+  font-size: 14px;
+  color: #334155;
+  line-height: 1.7;
+}
+.modal-warn {
+  margin-top: 6px;
+  color: #dc2626;
+  font-size: 13px;
+}
+.modal-foot {
+  padding: 14px 20px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  border-top: 1px solid #eef1f6;
+}
+.danger-btn {
+  border: none;
+  background: #dc2626;
+  color: #fff;
+  border-radius: 10px;
+  padding: 9px 14px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.danger-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+</style>

@@ -13,6 +13,7 @@
     <DeleteModal />
     <SearchModal />
     <CitationModal />
+    <ToolPanel />
 
     <!-- 轻量提示（替代 alert） -->
     <transition name="toast">
@@ -30,6 +31,7 @@ import DocPreview from './components/DocPreview.vue'
 import DeleteModal from './components/DeleteModal.vue'
 import SearchModal from './components/SearchModal.vue'
 import CitationModal from './components/CitationModal.vue'
+import ToolPanel from './components/ToolPanel.vue'
 
 // 整个应用创建一次状态仓库，向下注入，所有组件共享同一份状态
 const kb = createKnowledgeBase()

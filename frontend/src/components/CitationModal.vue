@@ -12,14 +12,6 @@
             <dd>{{ fileName }}</dd>
           </div>
           <div class="meta-row">
-            <dt>章节</dt>
-            <dd>{{ chapterText }}</dd>
-          </div>
-          <div class="meta-row">
-            <dt>页码</dt>
-            <dd>{{ pageText }}</dd>
-          </div>
-          <div class="meta-row">
             <dt>相关度</dt>
             <dd>{{ scoreText }}</dd>
           </div>
@@ -47,8 +39,6 @@ useFocusTrap(visible, boxRef)
 
 const source = computed(() => activeCitation.value?.source || {})
 const fileName = computed(() => source.value.filename || source.value.name || '未知文件')
-const chapterText = computed(() => source.value.chapter || '—')
-const pageText = computed(() => (Number(source.value.page) > 0 ? `第 ${source.value.page} 页` : '—'))
 const scoreText = computed(() => {
   const score = source.value.score
   return typeof score === 'number' ? score.toFixed(2) : '—'

@@ -34,6 +34,8 @@ export function useChat({ nextId, showToast }) {
   const questionText = ref('')
   const isWaiting = ref(false)
   const requestFailed = ref(false)
+  // 检索模式：rag / graphrag，默认 rag 保持现状
+  const retrievalMode = ref('rag')
   // 引用弹窗状态（提前声明，供账号切换时重置）
   const activeCitation = ref(null)
 
@@ -142,12 +144,16 @@ export function useChat({ nextId, showToast }) {
 
     try {
       // mock 模式与真实后端走同一套逻辑，仅数据来源不同
-      const res = USE_MOCK ? await mock.askQuestion() : await api.askQuestion(question)
+      const res = USE_MOCK
+        ? await mock.askQuestion(question, undefined, retrievalMode.value)
+        : await api.askQuestion(question, undefined, retrievalMode.value)
       messages.value.push({
         id: nextId(),
         role: 'assistant',
         content: res.answer,
-        sources: res.sources || []
+        sources: res.sources || [],
+        retrieval_mode: res.retrieval_mode || retrievalMode.value,
+        graph_provenance: res.graph_provenance || null
       })
     } catch (err) {
       console.error(err)
@@ -219,6 +225,7 @@ export function useChat({ nextId, showToast }) {
     questionText,
     isWaiting,
     requestFailed,
+    retrievalMode,
     messages,
     formatSources,
     renderMarkdown,

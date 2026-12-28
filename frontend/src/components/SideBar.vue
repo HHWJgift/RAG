@@ -29,6 +29,15 @@
         <input type="checkbox" :checked="showHistory" @change="toggleHistory" /> 历史版本
       </label>
     </div>
+    <div v-if="appliedSearchKey.trim()" class="search-status">
+      <span>搜索：{{ appliedSearchKey.trim() }}</span>
+      <button
+        class="search-clear"
+        aria-label="清除搜索"
+        title="清除搜索"
+        @click="closeSearch"
+      >×</button>
+    </div>
     <div class="sidebar-doc-list">
       <div v-if="docLoading" class="doc-state-tip" role="status">加载中…</div>
       <div v-else-if="docError" class="doc-state-tip error">
@@ -134,6 +143,7 @@
         <div class="user-dropdown" role="menu">
           <template v-if="isAdmin">
             <div class="dropdown-item" role="menuitem" tabindex="0" @click="goAdmin('audits')" @keydown.enter="goAdmin('audits')">📋 审计管理</div>
+            <div class="dropdown-item" role="menuitem" tabindex="0" @click="goAdmin('graph')" @keydown.enter="goAdmin('graph')">🕸 知识图谱</div>
             <div class="dropdown-item" role="menuitem" tabindex="0" @click="goAdmin('documents')" @keydown.enter="goAdmin('documents')">🛠 管理后台</div>
             <div class="dropdown-sep"></div>
           </template>
@@ -160,6 +170,8 @@ const {
   currentDoc,
   fileInput,
   filterDocList,
+  appliedSearchKey,
+  closeSearch,
   docLoading,
   docError,
   showHistory,
@@ -179,6 +191,7 @@ const {
 
 const ADMIN_ROUTES = {
   audits: '/admin/audits',
+  graph: '/admin/graph',
   documents: '/admin/documents'
 }
 
@@ -286,6 +299,35 @@ async function handleLogout() {
   border-radius: 5px;
   color: #b45309;
   background: #fef3c7;
+}
+.search-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 8px 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #eff6ff;
+  color: #2563eb;
+  font-size: 12px;
+}
+.search-status span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.search-clear {
+  border: none;
+  background: none;
+  color: #2563eb;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.search-clear:hover {
+  color: #1d4ed8;
 }
 .sidebar-doc-list {
   flex: 1;
@@ -554,6 +596,7 @@ async function handleLogout() {
   .logo-text,
   .nav-item span:not(.nav-icon),
   .doc-list-title,
+  .search-status,
   .doc-name-text,
   .doc-op,
   .user-meta,
