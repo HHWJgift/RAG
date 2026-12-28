@@ -64,9 +64,11 @@ def handle_versioning(doc_id: str, filename: str, department_id: int, checksum: 
 
     - 无当前文档：新版本号 = 同部门同文件名的 MAX(version) + 1（无历史时为 1）；
     - 当前文档 checksum 相同：不升版，返回已有文档信息（duplicate=True）；
-    - checksum 不同：旧文档标记 is_current=False、superseded_by=新 doc_id，
-      删除旧文档在 Qdrant 中的全部向量；
+    - checksum 不同：旧文档标记 is_current=False、superseded_by=新 doc_id；
       新版本号 = 同部门同文件名的 MAX(version) + 1（避免恢复旧版后再上传重号）。
+
+    注意：本函数只做数据库版本状态标记，不删除旧版本向量；旧向量在新版本
+    “全部成功”后由调用方删除，从而保证失败时旧版仍可检索（先成功再删旧向量）。
 
     返回：
       {
@@ -111,11 +113,6 @@ def handle_versioning(doc_id: str, filename: str, department_id: int, checksum: 
         conn.commit()
     finally:
         conn.close()
-
-    try:
-        _delete_document_vectors(old_doc_id)
-    except Exception as exc:
-        print(f"删除旧版本 Qdrant 向量失败: {old_doc_id}: {exc}")
 
     return {
         "duplicate": False,

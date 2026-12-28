@@ -93,13 +93,13 @@ docker compose down -v            # 删除容器（数据在 ./local_data，不�
 | GET | `/api/documents` | 文档列表（**需登录**；直接返回数组，字段：`id` / `name` / `previewText`（解析文本前 300 字，来源 `documents.preview_text`） / `size` / `version` / `is_current` / `created_at`；仅本部门；默认只返回当前版本，`?show_all=true` 查看全部版本） |
 | GET | `/api/documents/{id}` | 用户预览：直接返回原文件流（**需登录**；仅限本部门；`?download=1` 下载），不做任何文本转换 |
 | DELETE | `/api/documents/{id}` | 删除文档（**需登录**；普通用户仅限本部门、跨部门 403，**admin 可跨部门删除**；删除当前版本时自动恢复最大 version 的旧版为当前版本并重建向量，无旧版则返回明确说明） |
-| POST | `/api/chat` | RAG 问答（**需登录**；混合检索 + 阈值过滤，仅本部门当前版本；无命中直接拒答 `{"answer":"未找到","sources":[]}`；纯文本答案 + 引用片段，问题上限 500 字；写入 chat_history 与 audit_logs） |
+| POST | `/api/chat` | RAG 问答（**需登录**；混合检索 + 阈值过滤，仅本部门当前版本；**混合检索分数为归一加权后的分数（向量 0.6 + 关键词 0.4），阈值随之重新标定（默认 0.25）**；无命中直接拒答 `{"answer":"未找到","sources":[]}`；纯文本答案 + 引用片段，问题上限 500 字；写入 chat_history 与 audit_logs） |
 | GET | `/api/admin/audits` | 审计列表（**仅 admin**；筛选 `username` / `department_id` / `is_refusal` / `start_time` / `end_time`，分页 `page` / `page_size`） |
 | GET | `/api/admin/audits/{id}` | 审计详情（**仅 admin**；含 `recalled_chunks` / `filter_condition` / `citations`） |
 | GET | `/api/admin/audits/export` | 按相同筛选条件导出 CSV（**仅 admin**，`text/csv`） |
 | GET | `/api/admin/documents` | 全部门文档列表（**仅 admin**，普通用户 403；`department_id` / `keyword` / `page` / `page_size`；`department_id` 为空串按未传处理） |
 | POST | `/api/admin/reindex` | 重建索引（**仅 admin**；传 `document_id` 重建单个，不传/null 重建全部当前文档，空字符串返回 400） |
-| POST | `/api/admin/retrieval/debug` | 检索调试（**仅 admin**；可选 `department_id` 指定其他部门，不传默认本部门；hits 含 `text`；只检索，不调大模型、不写审计） |
+| POST | `/api/admin/retrieval/debug` | 检索调试（**仅 admin**；可选 `department_id` 指定其他部门，不传默认本部门；**分数为归一加权后的分数，阈值随之重新标定**；hits 含 `text`、`score`、`below_threshold`；只检索，不调大模型、不写审计） |
 | GET | `/api/admin/departments` | 部门列表（**仅 admin**，普通用户 403；返回 `id`、`name`） |
 | GET | `/api/admin/users` | 用户列表（**仅 admin**；含 `role` 与 `department_name`） |
 | PATCH | `/api/admin/users/{id}` | 修改用户 `role` / `department_id`（**仅 admin**；不能修改自己，否则 403） |
@@ -149,7 +149,7 @@ curl.exe -b cookies.txt -H "Content-Type: application/json" --data-binary "@ques
 - 上传时按 `department_id + filename` 查找当前版本（`is_current = TRUE`），并用文件内容的 sha256（`checksum`）判重：
   - 无当前文档：新建 `version = MAX(version) + 1`（无历史时为 1）；
   - `checksum` 相同：不升版，直接返回已有文档信息（`message: 文件内容未变化，未创建新版本`）；
-  - `checksum` 不同：旧版本标记 `is_current = FALSE`、`superseded_by = 新文档 ID`，并删除旧版本在 Qdrant 中的全部向量；新版本号 = 同部门同文件名的 **`MAX(version) + 1`**（无历史时为 1，避免恢复旧版后再上传重号）。
+  - `checksum` 不同：旧版本标记 `is_current = FALSE`、`superseded_by = 新文档 ID`；新版本号 = 同部门同文件名的 **`MAX(version) + 1`**（无历史时为 1，避免恢复旧版后再上传重号）。**旧版向量采用“先成功再删”策略**：`handle_versioning` 只做数据库状态标记，新版本（MinIO + 解析/向量化 + Qdrant + 数据库）全部成功后才删除旧版向量；任一步失败则回滚 `documents.is_current/superseded_by` 并把旧版恢复为当前版本，旧版向量因未被删除仍可检索，保证“页面当前版”与“Qdrant 可检索”一致。
 - `documents` 表新增字段：`version`、`checksum`、`is_current`、`superseded_by`、`injection_suspected`、`preview_text`（启动时自动 `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`，兼容已有表）。
 - `preview_text` 保存上传/重建索引时解析文本的前 300 字，`GET /api/documents` 的 `previewText` 返回该真实预览（旧数据为空串，可通过 `POST /api/admin/reindex` 补齐）。
 - `chapter` / `page` 字段保留在 Qdrant payload 与 `sources` 中（暂无解析时为空字符串 / 0），前端可按需隐藏展示，后端不做强行解析。
@@ -163,8 +163,13 @@ curl.exe -b cookies.txt -H "Content-Type: application/json" --data-binary "@ques
 
 ## 混合检索与拒答
 
-- **混合召回**：向量检索（Qdrant `query_points`）之外，额外对当前部门、当前版本的切片按 `payload.text` 做简单关键词/字面匹配（问题分词 + 中文 2 字滑窗），两路结果按 point id 合并去重，取最高分排序。
-- **阈值过滤**：`SCORE_THRESHOLD` 默认 `0.35`，低于阈值的结果直接丢弃；`TOP_K` 默认 `5`，控制单次返回的命中上限（`request.top_k` 超过 `TOP_K` 时按 `TOP_K` 截断）。
+- **混合召回**：向量检索（Qdrant `query_points`）+ 关键词/字面召回（问题分词 + 中文 2 字滑窗，剔除通用停用词），两路按 point id 合并去重。
+- **分数归一化与加权融合**（`app/services/retrieval.py`）：
+  - 向量分：Qdrant cosine 相似度按固定规则 clamp 到 `0~1`（不做 min-max 放大，避免低相关查询被放大成高分）。
+  - 关键词分：`命中比例 + 命中位置` 计分（段首/标题前 60 字内命中略高），原始分区间 `0~0.6`，再除以 0.6 归一到 `0~1`；不再“命中一个词就给 0.5~1.0”。
+  - 融合分：`score = HYBRID_VECTOR_WEIGHT(0.6) × 向量归一 + HYBRID_KEYWORD_WEIGHT(0.4) × 关键词归一`；仅一路命中时缺失一路按 0，因此纯关键词上限约 0.4、纯向量上限约 0.6。
+- **阈值与 TOP_K 重标定**：打分口径改为归一加权后，`SCORE_THRESHOLD` 由 `0.35` 调整为 `0.25`（纯关键词强命中约 0.4、纯向量强命中约 0.6，0.25 可兼顾两路召回并过滤弱命中）；`TOP_K` 保持 `5`。权重/阈值均可由环境变量覆盖。
+- **关键词收紧**：中文 2 字滑窗剔除 `什么/怎么/可以/如何/是否/为什么/哪些/这个/那个/我们/你们/他们/以及/或者/但是/因为/所以/没有/一个/进行/需要/问题/回答/资料/文档` 等通用停用词；关键词召回移除 1000 条上限，分页（每页 256）扫描当前部门全部片段。
 - **拒答（精确判定）**：过滤后没有任何命中时，不调用大模型，直接返回 `{"answer": "未找到", "sources": []}`。模型回答仅在以下情况判为拒答：① 去除空白/标点后**整体等于**拒答短句（`未找到`、`未找到相关资料`、`无法根据现有资料回答`、`不知道`、`资料不足` 等）；② 或答案很短（去空白/标点后 ≤ 20 字）且命中明确拒答短语。正常长回答中出现“未找到某条款”不会误判。判为拒答时保持 `sources=[]`、审计 `citations=[]`、`is_refusal=true`，不补 `[n]` 并清除正文中的 `[n]`。
 - **寒暄/闲聊**：问题为短句寒暄（`你好`、`hello`、`谢谢`、`再见` 等）时直接返回固定寒暄文本，`sources=[]`，不检索、不调大模型、不补引用。
 - **引用强制对齐与兜底**：答案中的 `[n]` 若超出 `sources` 数量（或为 `[0]`），会自动删除；正文有有效 `[n]` 时只保留被引用片段并同步重编号；正文没有 `[n]` 时按回答与片段文本的重合度匹配实际用到的片段，只补这些编号；匹配不到则不补引用且 `sources=[]`。
@@ -200,8 +205,8 @@ curl.exe -b cookies.txt -H "Content-Type: application/json" --data-binary "@ques
 
 ## 问答审计
 
-- 每次 `POST /api/chat`（包括无命中时直接返回“未找到”的拒答）都会写入 PostgreSQL `audit_logs` 表：提问用户、问题、答案、召回片段 `recalled_chunks`、过滤条件 `filter_condition`（含 `department_id`、`is_current`、`score_threshold`、`top_k`）、引用 `citations`、是否拒答 `is_refusal`、注入命中标记 `injection_flag`、耗时 `latency_ms`、模型名 `model_name`、配置版本 `config_version`。
-- 审计写入失败只打印日志，不影响问答接口返回。
+- 每次 `POST /api/chat`（包括无命中时直接返回“未找到”的拒答）都会写入 PostgreSQL `audit_logs` 表：提问用户、问题、答案、召回片段 `recalled_chunks`、过滤条件 `filter_condition`（含 `department_id`、`is_current`、`score_threshold`、`top_k`、`vector_weight`、`keyword_weight`）、引用 `citations`、是否拒答 `is_refusal`、注入命中标记 `injection_flag`、耗时 `latency_ms`、模型名 `model_name`、配置版本 `config_version`。
+- 审计写入失败**不再静默**：`app/services/audit.py` 的 `log_audit_failure` 输出结构化 JSON 日志（`event=audit_write_failed`、时间、`user_id`、`username`、`department_id`、问题前 200 字、失败原因），落点为标准输出（`docker compose logs app` 可见）；同时不影响问答接口返回。
 - 审计查询接口（列表 / 详情 / CSV 导出）均返回 `injection_flag`；CSV 导出内容开头带 UTF-8 BOM（`\ufeff`，Excel 打开中文不乱码），表头含 `injection_flag` 列；列表与导出接口的 `department_id` 查询参数为空字符串时按未传处理（不再 422），非数字返回 400。
 - 审计接口全部要求已登录且 `role = admin`，否则返回 **403**；非管理员返回 `403 需要管理员权限`。
 
@@ -277,6 +282,11 @@ curl.exe -b cookies.txt -H "Content-Type: application/json" --data-binary "@ques
     - 在 `.env` 中修改 `GLM_OCR_MODEL`、`COOKIE_SECURE`、`REFUSAL_HINTS`（如 `未找到,无法回答`）、`SMALLTALK_HINTS` 等后 `docker compose up -d app` 生效（登录响应头 `Set-Cookie` 在 `COOKIE_SECURE=true` 时出现 `Secure`）；
     - `docker compose config` 可见 `app` 环境变量已注入新配置、`ollama` 环境含 `OLLAMA_KEEP_ALIVE=24h`；
     - `docker compose up -d --build app` 后容器命令为 `uvicorn main:app --host 0.0.0.0 --port 8000`（无 `--reload`），且 `docker inspect rag-app` 无源码挂载。
+17. 第 1 步（检索底座/一致性）改前·改后验证：
+    - 改前：`POST /api/admin/retrieval/debug` 命中同时含向量+关键词的片段时 `score` 取两路最大值（关键词 0.5~1.0 偏高，`SCORE_THRESHOLD=0.35` 几乎拦不住泛化词）；改后：`score = 0.6×向量归一 + 0.4×关键词归一`（纯关键词最高约 0.4、纯向量最高约 0.6），`SCORE_THRESHOLD` 默认 `0.25`；
+    - 用含“什么/怎么/可以”等泛化词的问题调 debug，改后不再因这些停用词命中关键词召回；
+    - 升级验证：上传 v1 → 上传 v2 成功时，`v1` 的 Qdrant 向量在 v2 写入后才被删除，检索只命中 v2；模拟新版本失败（如断网/向量服务不可用）时，`v1` 仍为 `is_current=true` 且可检索（`documents` 与 Qdrant 一致）；
+    - 审计失败日志：临时让 PostgreSQL 不可用或制造写入失败后提问，`docker compose logs app` 应出现一行 JSON：`{"event": "audit_write_failed", "time": ..., "user_id": ..., "username": ..., "department_id": ..., "question": ..., "error": ...}`，接口仍正常返回。
 
 ## 配置（.env）
 
@@ -312,9 +322,11 @@ cp .env.example .env              # Windows PowerShell: Copy-Item .env.example .
 | `SESSION_TTL_DAYS` | `7` | 登录会话有效天数 |
 | `MINIO_BUCKET` | `rag-documents` | 文件桶，后端启动时自动创建 |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `800` / `150` | 切片长度与冗余重叠 |
-| `SCORE_THRESHOLD` | `0.35` | 检索相似度阈值，低于该值的命中丢弃 |
+| `SCORE_THRESHOLD` | `0.25` | 检索相似度阈值（归一加权分数），低于该值的命中丢弃 |
 | `TOP_K` | `5` | 单次检索返回的最大命中条数 |
 | `SUSPICIOUS_SCORE_FACTOR` | `0.5` | 可疑注入片段的降权系数（仅降权/隔离，不整段丢弃） |
+| `HYBRID_VECTOR_WEIGHT` | `0.6` | 混合检索向量权重 |
+| `HYBRID_KEYWORD_WEIGHT` | `0.4` | 混合检索关键词权重 |
 | `SYSTEM_PROMPT` | 内置提示词 | 问答系统提示词（`app/config.py` 默认值，可由环境变量覆盖） |
 | `REFUSAL_HINTS` | 内置词表 | 拒答词表，逗号分隔或 JSON 数组（默认见 `app/config.py` / `.env.example`） |
 | `SMALLTALK_HINTS` | 内置词表 | 寒暄/闲聊词表，逗号分隔或 JSON 数组 |

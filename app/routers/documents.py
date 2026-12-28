@@ -232,6 +232,24 @@ def upload_document(
                     print(f"回滚 MinIO 失败: {rollback_exc}")
                 raise ValueError(f"数据库写入失败，已回滚: {exc}")
 
+            # 新版本全部成功后，再删除旧版本向量（先成功再删旧向量：失败时旧版仍可检索）
+            if superseded_doc_id:
+                try:
+                    qdrant.delete(
+                        collection_name=QDRANT_COLLECTION,
+                        points_selector=qm.FilterSelector(
+                            filter=qm.Filter(
+                                must=[qm.FieldCondition(
+                                    key="document_id",
+                                    match=qm.MatchValue(value=superseded_doc_id),
+                                )]
+                            )
+                        ),
+                        wait=True,
+                    )
+                except Exception as delete_exc:
+                    print(f"删除旧版本 Qdrant 向量失败: {superseded_doc_id}: {delete_exc}")
+
             results.append({
                 "filename": filename,
                 "status": "ok",

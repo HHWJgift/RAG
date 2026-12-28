@@ -133,8 +133,12 @@ CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "150"))
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "50"))
 
 # 检索参数：相似度阈值与返回条数上限
-SCORE_THRESHOLD = float(os.getenv("SCORE_THRESHOLD", "0.35"))
+# 注：混合检索分数已改为“归一化 + 加权融合”后的 0~1 分数，故阈值重新标定。
+SCORE_THRESHOLD = float(os.getenv("SCORE_THRESHOLD", "0.25"))
 TOP_K = int(os.getenv("TOP_K", "5"))
+# 混合检索融合权重（向量/关键词，均为 0~1，可由环境变量覆盖）
+HYBRID_VECTOR_WEIGHT = float(os.getenv("HYBRID_VECTOR_WEIGHT", "0.6"))
+HYBRID_KEYWORD_WEIGHT = float(os.getenv("HYBRID_KEYWORD_WEIGHT", "0.4"))
 # 可疑注入片段的降权系数（仅降权/隔离，不整段丢弃）
 SUSPICIOUS_SCORE_FACTOR = float(os.getenv("SUSPICIOUS_SCORE_FACTOR", "0.5"))
 

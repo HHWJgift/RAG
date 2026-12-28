@@ -7,6 +7,8 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from app.config import (
     CONFIG_VERSION,
+    HYBRID_KEYWORD_WEIGHT,
+    HYBRID_VECTOR_WEIGHT,
     REFUSAL_HINTS,
     SCORE_THRESHOLD,
     SMALLTALK_HINTS,
@@ -17,7 +19,7 @@ from app.config import (
 from app.db import _db_connection
 from app.schemas import ChatRequest
 from app.security import get_current_user
-from app.services.audit import write_audit_log
+from app.services.audit import log_audit_failure, write_audit_log
 from app.services.embedding import embed_texts
 from app.services.llm import call_chat, current_model_name
 from app.services.retrieval import hybrid_search
@@ -202,7 +204,13 @@ def _safe_write_audit(
             injection_flag=injection_flag,
         )
     except Exception as exc:
-        print(f"写入审计日志失败: {exc}")
+        log_audit_failure(
+            user_id=current_user["id"],
+            username=current_user["username"],
+            department_id=department_id,
+            question=question,
+            error=exc,
+        )
 
 
 @router.post("/api/chat")
@@ -224,6 +232,8 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
         "is_current": True,
         "score_threshold": SCORE_THRESHOLD,
         "top_k": limit,
+        "vector_weight": HYBRID_VECTOR_WEIGHT,
+        "keyword_weight": HYBRID_KEYWORD_WEIGHT,
     }
 
     # 寒暄/闲聊：直接返回固定寒暄，不检索、不挂 sources、不写引用

@@ -1,7 +1,32 @@
 """问答审计日志写入。"""
+import datetime
+import json
+
 import psycopg2.extras
 
 from app.db import _db_connection
+
+
+def log_audit_failure(
+    *,
+    user_id: int,
+    username: str,
+    department_id: int | None,
+    question: str,
+    error: Exception,
+) -> None:
+    """结构化输出审计写入失败日志（标准输出，随容器日志 / docker logs 落盘）。"""
+    entry = {
+        "event": "audit_write_failed",
+        "time": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "user_id": user_id,
+        "username": username,
+        "department_id": department_id,
+        "question": (question or "")[:200],
+        "error": str(error),
+    }
+    # 标准输出：uvicorn 会捕获并写入 stdout，`docker compose logs app` 可见。
+    print(json.dumps(entry, ensure_ascii=False), flush=True)
 
 
 def write_audit_log(
