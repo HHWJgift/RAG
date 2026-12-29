@@ -10,3 +10,5 @@ class LoginRequest(BaseModel):
 class ChatRequest(BaseModel):
     question: str
     top_k: int = 5
+    retrieval_mode: str = "rag"  # rag | graphrag
+    scene_id: int | None = None  # graphrag 可选：限定当前场景

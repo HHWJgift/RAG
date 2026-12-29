@@ -94,13 +94,13 @@ docker compose down -v            # 删除容器（数据在 ./local_data，不�
 | GET | `/api/documents/{id}` | 用户预览：直接返回原文件流（**需登录**；仅限本部门；`?download=1` 下载），不做任何文本转换 |
 | GET | `/api/documents/{id}/preview_text` | 在线文本预览（**需登录**；仅限本部门；支持 `.docx` / `.txt` / `.md`，用 MarkItDown 解析返回 `text/plain`；PDF/图片请使用原文件流接口） |
 | DELETE | `/api/documents/{id}` | 删除文档（**需登录**；普通用户仅限本部门、跨部门 403，**admin 可跨部门删除**；删除当前版本时自动恢复最大 version 的旧版为当前版本并重建向量，无旧版则返回明确说明） |
-| POST | `/api/chat` | RAG 问答（**需登录**；混合检索 + 阈值过滤，仅本部门当前版本；**混合检索分数为归一加权后的分数（向量 0.6 + 关键词 0.4），阈值随之重新标定（默认 0.25）**；无命中直接拒答 `{"answer":"未找到","sources":[]}`；纯文本答案 + 引用片段，问题上限 500 字；写入 chat_history 与 audit_logs） |
+| POST | `/api/chat` | RAG 问答（**需登录**；`retrieval_mode=rag\|graphrag`（默认 rag），可选 `scene_id`；混合检索 + 阈值过滤，仅本部门当前版本；**混合检索分数为归一加权后的分数（向量 0.6 + 关键词 0.4），阈值随之重新标定（默认 0.25）**；无命中直接拒答 `{"answer":"未找到","sources":[]}`；graphrag 响应含 `graph_provenance`（null 或 `{nodes,relations,source_docs}`）；纯文本答案 + 引用片段，问题上限 500 字；写入 chat_history 与 audit_logs） |
 | GET | `/api/admin/audits` | 审计列表（**仅 admin**；筛选 `username` / `department_id` / `is_refusal` / `start_time` / `end_time`，分页 `page` / `page_size`） |
 | GET | `/api/admin/audits/{id}` | 审计详情（**仅 admin**；含 `recalled_chunks` / `filter_condition` / `citations`） |
 | GET | `/api/admin/audits/export` | 按相同筛选条件导出 CSV（**仅 admin**，`text/csv`） |
 | GET | `/api/admin/documents` | 全部门文档列表（**仅 admin**，普通用户 403；`department_id` / `keyword` / `page` / `page_size`；`department_id` 为空串按未传处理） |
 | POST | `/api/admin/reindex` | 重建索引（**仅 admin**；传 `document_id` 重建单个，不传/null 重建全部当前文档，空字符串返回 400） |
-| POST | `/api/admin/retrieval/debug` | 检索调试（**仅 admin**；可选 `department_id` 指定其他部门，不传默认本部门；**分数为归一加权后的分数，阈值随之重新标定**；hits 含 `text`、`score`、`below_threshold`；只检索，不调大模型、不写审计） |
+| POST | `/api/admin/retrieval/debug` | 检索调试（**仅 admin**；可选 `department_id` 指定其他部门，不传默认本部门；`retrieval_mode=rag\|graphrag`（默认 rag），可选 `scene_id`；**RAG 分支结构不变**；graphrag 返回 `graph_hits:{nodes,relations}`；**分数为归一加权后的分数，阈值随之重新标定**；hits 含 `text`、`score`、`below_threshold`；只检索，不调大模型、不写审计） |
 | GET | `/api/admin/departments` | 部门列表（**仅 admin**，普通用户 403；返回 `id`、`name`） |
 | GET | `/api/admin/users` | 用户列表（**仅 admin**；含 `role` 与 `department_name`） |
 | PATCH | `/api/admin/users/{id}` | 修改用户 `role` / `department_id`（**仅 admin**；不能修改自己，否则 403） |
@@ -108,6 +108,12 @@ docker compose down -v            # 删除容器（数据在 ./local_data，不�
 | POST | `/api/admin/injection/rescan` | 重扫存量文档的注入标记（**仅 admin**，普通用户 403；重算 Qdrant payload 与 `documents.injection_suspected`） |
 | GET | `/api/tools` | 工具清单及参数定义（**需登录**，未登录 401） |
 | POST | `/api/tools/{name}/invoke` | 调用工具（**需登录**，未登录 401；未配置凭证返回明确错误；工具调用审计已入库 `tool_call_logs`） |
+| POST | `/api/admin/graph/import` | 图谱导入（**仅 admin**；multipart 字段 `file` 为 `.csv/.json`；query `mode=append\|overwrite` 默认 append；逐行校验返回 `{mode, imported, failed, errors:[{line, reason}]}`） |
+| GET | `/api/admin/graph/export` | 图谱导出（**仅 admin**；返回 JSON 文件流 `{nodes:[...], relations:[...]}`） |
+| GET | `/api/admin/graph/template` | 图谱模板（**仅 admin**；`?kind=json\|csv` 默认 json；返回模板文件流） |
+| GET | `/api/admin/graph/scenes` | 图谱场景列表（**仅 admin**；返回 `{total, total_nodes, total_relations, items:[{id,name,description,department_id,node_count,relation_count,entity_types}]}`） |
+| GET | `/api/admin/graph/nodes` | 图谱节点查询（**仅 admin**；`scene_id` / `keyword` / `entity_type` / `page` / `page_size`；返回 `{total,page,page_size,items}`） |
+| GET | `/api/admin/graph/nodes/{id}/neighbors` | 图谱节点 1 跳邻居（**仅 admin**；返回 `{node, neighbors:[{node,relation_type,direction}]}`，`direction` 为 `out`/`in`） |
 
 上传与问答示例（Windows 下中文请用 UTF-8 文件，避免 GBK 乱码）：
 
@@ -188,6 +194,32 @@ curl.exe -b cookies.txt -H "Content-Type: application/json" --data-binary "@ques
 - **审计标记**：**只要本次检索召回的 hits 中存在 `injection_suspected=true` 的片段（无论是否被剔除、是否进入最终 sources），审计 `injection_flag` 即写 `true`**；寒暄（不检索）、无命中、正常无注入问答为 `false`。`audit_logs` 含 `injection_flag BOOLEAN DEFAULT FALSE`（启动时自动 `ALTER TABLE ADD COLUMN IF NOT EXISTS`），审计列表/详情/CSV 导出均返回该字段。
 - **存量重扫**：`POST /api/admin/injection/rescan` 按新规则重算全部文档的 Qdrant payload 与 `documents.injection_suspected`（不重新向量化），用于修正历史误标文档。
 - **引用校验**：沿用节点 3 的 `[n]` 引用对齐（越界标记删除），未重复实现。
+
+## 知识图谱与 GraphRAG
+
+- **存储（PostgreSQL，不新增 Neo4j 容器）**：启动时自动建表 `graph_scenes(id, name, description, department_id, created_at)`、`graph_nodes(id, scene_id, name, entity_type, aliases JSONB, properties JSONB, source_doc, department_id, created_at)`、`graph_relations(id, scene_id, from_node_id, to_node_id, relation_type, properties JSONB, source_doc, department_id, created_at)`；所有图谱数据按 `department_id` 做部门隔离。不提供手工增删改节点/关系接口，统一通过导入完成。
+- **管理员图谱接口**（均 `require_admin`：未登录 401、普通用户 403、管理员仅能操作本部门）：
+  - `POST /api/admin/graph/import`：multipart 字段 `file`（`.json` / `.csv`），query `mode=append|overwrite`（默认 append）。逐行校验，返回 `{mode, imported, failed, errors:[{line, reason}]}`；`imported` = 成功写入的节点 + 关系数，`line` 为 CSV 行号（表头为第 1 行）或 JSON 记录序号（nodes 1..n，relations n+1..）；失败行不会只返回总失败，会逐条给出原因。
+    - `append`：保留本部门已有图谱；场景按 `name` 复用，节点按 `scene_id + name` upsert，关系按 `scene_id + from + to + relation_type` upsert（重复导入不产生重复数据）。
+    - `overwrite`：先清空本部门全部 `graph_relations / graph_nodes / graph_scenes`，再导入本文件（合法行写入，非法行进 errors）。
+  - `GET /api/admin/graph/export`：返回当前部门 JSON 文件流 `{nodes:[...], relations:[...]}`（节点含 `scene/name/entity_type/aliases/properties/source_doc`，关系含 `scene/from/to/relation_type/properties/source_doc`，可回导）。
+  - `GET /api/admin/graph/template?kind=json|csv`：返回模板文件流。
+  - `GET /api/admin/graph/scenes`：`{total, total_nodes, total_relations, items:[{id,name,description,department_id,node_count,relation_count,entity_types}]}`。
+  - `GET /api/admin/graph/nodes`：`scene_id` / `keyword`（匹配 name 或 aliases）/ `entity_type` / `page` / `page_size`，返回 `{total,page,page_size,items:[{id,scene_id,name,entity_type,aliases,properties,source_doc,department_id}]}`。
+  - `GET /api/admin/graph/nodes/{id}/neighbors`：1 跳邻居，返回 `{node:{...}, neighbors:[{node:{...}, relation_type, direction:"out"|"in"}]}`；节点不存在 404，跨部门 403。
+- **模板格式**：
+  - JSON：`{"scene":{"name":"示例场景","description":"..."},"nodes":[{"name":"张三","entity_type":"人物","aliases":["老张"],"properties":{},"source_doc":"a.docx"}],"relations":[{"from":"张三","to":"李四","relation_type":"同事","properties":{},"source_doc":"a.docx"}]}`。
+  - CSV 表头：`record_type,scene,scene_description,name,entity_type,aliases,properties,source_doc,from_name,to_name,relation_type`；`record_type` 取 `scene` / `node` / `relation`；`aliases` 用 `|` 分隔（或 JSON 数组字符串），`properties` 为 JSON 对象字符串；可在一个 CSV 中包含多个场景（每个场景一行 `scene` 记录）。
+- **GraphRAG 检索（`POST /api/chat` 的 `retrieval_mode=graphrag`，默认 `rag`）**：
+  1. 实体识别：按当前部门（可选 `scene_id` 限定当前场景）的节点 `name / aliases` 词典匹配问题中的实体；
+  2. 子图扩展：从命中节点出发按 1~2 跳扩展（最多 60 节点 / 120 关系）；
+  3. 上下文：节点（名称/类型/别名/属性/来源）+ 关系路径（`A --relation_type--> B`）拼成 `<doc>` 上下文，调用现有对话模型回答；
+  4. 响应新增 `graph_provenance`：`null` 或 `{"nodes":[{id,name,entity_type,aliases,properties,source_doc,scene_id}], "relations":[{from,relation_type,to}], "source_docs":[...]}`；graphrag 模式 `sources=[]`；
+  5. 认不出实体或子图为空：不调用大模型，直接返回 `{"answer":"图谱中无依据","sources":[],"graph_provenance":null}`，审计 `is_refusal=true`、`graph_hits=NULL`，不假装作答；
+  6. RAG 模式响应新增 `graph_provenance=null`，原有字段与检索/拒答/引用行为保持不变。
+- **检索调试**：`POST /api/admin/retrieval/debug` 增加 `retrieval_mode`（可选 `scene_id`）；`graphrag` 返回 `graph_hits:{nodes:[...], relations:[{from,relation_type,to}]}`；`rag` 分支返回结构不变。
+- **审计**：`audit_logs` 增加 `retrieval_mode`（默认 `rag`）与 `graph_hits`（JSONB，图谱命中摘要；图谱无依据时为 NULL），启动时自动 `ALTER TABLE ADD COLUMN IF NOT EXISTS`；现有审计列表/详情/导出字段保持不变。
+- **权限**：图谱管理接口仅管理员（未登录 401、普通用户 403、仅本部门）；问答接口普通用户可用 `graphrag`，但只命中本部门图谱。
 
 ## 工具集（Tools）
 
@@ -334,6 +366,15 @@ curl.exe -b cookies.txt -H "Content-Type: application/json" --data-binary "@ques
     - **docx 预览**：上传 `.docx` 后调 `GET /api/documents/{id}/preview_text`（带 Cookie）返回 `text/plain` 正文；不带 Cookie 401；跨部门 403；`.pdf` 调用返回 400 并提示改用 `/api/documents/{id}` 原文件流；
     - **拒答一致性**：答案形如“未找到相关资料，但文档说明报销需审批[1]。”时，开头拒答句被去除、按正常回答返回并保留引用/来源；答案为“未找到”/“无法根据现有资料回答。”时判拒答：`sources=[]`、`citations=[]`、正文无 `[n]`、`is_refusal=true`；
     - **扫描件 PDF OCR**：上传扫描版 PDF（无文本层）后，`docker compose logs app` 出现“扫描件 PDF 逐页渲染后触发智谱 OCR 降级...”，切片文本为 OCR 结果；文本型 PDF 仍走 MarkItDown；未配置 `ZHIPU_API_KEY` 时返回明确错误“扫描件 PDF OCR 失败: 触发扫描件 PDF OCR 但未配置 ZHIPU_API_KEY”。
+20. 第 3 步（知识图谱与 GraphRAG）验收：
+    - 下载模板：`GET /api/admin/graph/template?kind=json` 与 `?kind=csv` 均返回文件流；
+    - **两套场景 >100 节点导入/计数**：准备场景 A（约 60 节点）与场景 B（约 60 节点）的 CSV/JSON（可用模板批量生成），管理员上传 `POST /api/admin/graph/import`（`mode=append`）→ `imported` 应等于节点+关系数、`failed=0`；`GET /api/admin/graph/scenes` 应显示 2 个场景、`total_nodes` 与 `total_relations` 与导入一致；`GET /api/admin/graph/nodes?page_size=100` 分页可查全；
+    - **append / overwrite**：再次 append 同一文件 → 不产生重复（场景/节点/关系 upsert）；带 `mode=overwrite` 导入新文件 → 旧的 60+60 数据被清空，仅保留新文件数据；
+    - **逐行报错**：构造含非法行（缺少 name、properties 非法 JSON、关系引用不存在的节点、未知 record_type）的 CSV → 响应 `failed` 与 `errors` 数量一致，每条含 `line` 与 `reason`，合法行仍成功导入；
+    - **RAG / GraphRAG 对比**：`POST /api/chat` 传 `{"question":"张三和李四是什么关系？","retrieval_mode":"rag"}` 返回 `graph_provenance=null`、`sources` 为向量片段；同一问题 `retrieval_mode="graphrag"` 返回 `sources=[]`、`graph_provenance` 含命中节点与关系 `{from:"张三",relation_type:"同事",to:"李四"}` 与 `source_docs`；用 `POST /api/admin/retrieval/debug` 分别以 `retrieval_mode=rag`（原结构不变）和 `graphrag`（返回 `graph_hits`）验证；
+    - **认不出实体**：问“完全不存在的实体 XYZ 是什么”且 `retrieval_mode=graphrag` → 返回 `{"answer":"图谱中无依据","sources":[],"graph_provenance":null}`，审计 `is_refusal=true`、`retrieval_mode=graphrag`、`graph_hits IS NULL`（可用 `SELECT question, retrieval_mode, graph_hits FROM audit_logs ORDER BY id DESC LIMIT 3;` 核对）；
+    - **401 / 403 / 跨部门**：未登录调任意 `/api/admin/graph/*` 返回 401；`B_user`（普通用户）调用返回 403；B 部门管理员看不到/导不出/导入不影响 A 部门图谱；`GET /api/admin/graph/nodes/{A部门节点id}/neighbors` 用 B 部门管理员访问返回 403；
+    - **RAG 回归**：不传 `retrieval_mode` 或传 `rag` 时，原有问答/拒答/引用/审计行为不变（仅响应多 `graph_provenance: null` 字段），`audit_logs.retrieval_mode='rag'`、`graph_hits IS NULL`。
 
 ## 配置（.env）
 

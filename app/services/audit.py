@@ -43,6 +43,8 @@ def write_audit_log(
     model_name: str,
     config_version: str,
     injection_flag: bool = False,
+    retrieval_mode: str = "rag",
+    graph_hits=None,
 ) -> None:
     """将一次问答的审计记录写入 PostgreSQL audit_logs 表。"""
     conn = _db_connection()
@@ -52,8 +54,8 @@ def write_audit_log(
                 "INSERT INTO audit_logs "
                 "(user_id, username, department_id, question, answer, recalled_chunks, "
                 "filter_condition, citations, is_refusal, injection_flag, latency_ms, "
-                "model_name, config_version) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                "model_name, config_version, retrieval_mode, graph_hits) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 (
                     user_id,
                     username,
@@ -68,6 +70,8 @@ def write_audit_log(
                     latency_ms,
                     model_name,
                     config_version,
+                    retrieval_mode,
+                    psycopg2.extras.Json(graph_hits) if graph_hits is not None else None,
                 ),
             )
         conn.commit()

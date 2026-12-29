@@ -12,6 +12,7 @@ from app.config import MINIO_BUCKET, QDRANT_COLLECTION, SCORE_THRESHOLD
 from app.db import _db_connection
 from app.routers.audit import require_admin
 from app.services.embedding import embed_texts
+from app.services.graph_rag import build_provenance, expand_subgraph, find_entities
 from app.services.injection import detect_injection
 from app.services.parsing import chunk_text, parse_document
 from app.services.retrieval import hybrid_search
@@ -29,6 +30,8 @@ class RetrievalDebugRequest(BaseModel):
     question: str
     top_k: int = 5
     department_id: int | None = None
+    retrieval_mode: str = "rag"  # rag | graphrag
+    scene_id: int | None = None
 
 
 class UserUpdateRequest(BaseModel):
@@ -449,6 +452,30 @@ def admin_retrieval_debug(
     )
     if department_id is None:
         raise HTTPException(status_code=403, detail="当前用户未分配部门，无法检索")
+
+    retrieval_mode = (request.retrieval_mode or "rag").strip().lower()
+    if retrieval_mode not in ("rag", "graphrag"):
+        raise HTTPException(status_code=400, detail="retrieval_mode 仅支持 rag 或 graphrag")
+
+    if retrieval_mode == "graphrag":
+        matched = find_entities(question, department_id, request.scene_id)
+        nodes: list = []
+        relations: list = []
+        if matched:
+            nodes, relations = expand_subgraph(
+                [node["id"] for node in matched], department_id, request.scene_id
+            )
+        provenance = build_provenance(nodes, relations) if nodes else {"nodes": [], "relations": []}
+        return {
+            "question": question,
+            "department_id": department_id,
+            "retrieval_mode": "graphrag",
+            "scene_id": request.scene_id,
+            "graph_hits": {
+                "nodes": provenance.get("nodes", []),
+                "relations": provenance.get("relations", []),
+            },
+        }
 
     top_k = max(1, min(request.top_k, 20))
 

@@ -80,6 +80,8 @@ def init_postgres() -> None:
                         "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
                     )
                     cursor.execute("ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS injection_flag BOOLEAN DEFAULT FALSE")
+                    cursor.execute("ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS retrieval_mode VARCHAR(16) DEFAULT 'rag'")
+                    cursor.execute("ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS graph_hits JSONB")
                     cursor.execute(
                         "CREATE TABLE IF NOT EXISTS tool_call_logs ("
                         "id SERIAL PRIMARY KEY, "
@@ -94,6 +96,44 @@ def init_postgres() -> None:
                         "result_summary TEXT, "
                         "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
                     )
+                    # ===== 知识图谱（GraphRAG）存储：使用 PostgreSQL，不额外占用容器内存 =====
+                    cursor.execute(
+                        "CREATE TABLE IF NOT EXISTS graph_scenes ("
+                        "id SERIAL PRIMARY KEY, "
+                        "name VARCHAR(255) NOT NULL, "
+                        "description TEXT, "
+                        "department_id INT, "
+                        "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
+                    )
+                    cursor.execute(
+                        "CREATE TABLE IF NOT EXISTS graph_nodes ("
+                        "id SERIAL PRIMARY KEY, "
+                        "scene_id INT REFERENCES graph_scenes(id) ON DELETE CASCADE, "
+                        "name VARCHAR(255) NOT NULL, "
+                        "entity_type VARCHAR(64), "
+                        "aliases JSONB DEFAULT '[]'::jsonb, "
+                        "properties JSONB DEFAULT '{}'::jsonb, "
+                        "source_doc VARCHAR(255), "
+                        "department_id INT, "
+                        "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
+                    )
+                    cursor.execute(
+                        "CREATE TABLE IF NOT EXISTS graph_relations ("
+                        "id SERIAL PRIMARY KEY, "
+                        "scene_id INT REFERENCES graph_scenes(id) ON DELETE CASCADE, "
+                        "from_node_id INT REFERENCES graph_nodes(id) ON DELETE CASCADE, "
+                        "to_node_id INT REFERENCES graph_nodes(id) ON DELETE CASCADE, "
+                        "relation_type VARCHAR(64), "
+                        "properties JSONB DEFAULT '{}'::jsonb, "
+                        "source_doc VARCHAR(255), "
+                        "department_id INT, "
+                        "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
+                    )
+                    cursor.execute("CREATE INDEX IF NOT EXISTS idx_graph_nodes_dept_scene ON graph_nodes (department_id, scene_id)")
+                    cursor.execute("CREATE INDEX IF NOT EXISTS idx_graph_nodes_scene_name ON graph_nodes (scene_id, name)")
+                    cursor.execute("CREATE INDEX IF NOT EXISTS idx_graph_relations_dept_scene ON graph_relations (department_id, scene_id)")
+                    cursor.execute("CREATE INDEX IF NOT EXISTS idx_graph_relations_from ON graph_relations (from_node_id)")
+                    cursor.execute("CREATE INDEX IF NOT EXISTS idx_graph_relations_to ON graph_relations (to_node_id)")
                 conn.commit()
             finally:
                 conn.close()

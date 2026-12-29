@@ -21,6 +21,12 @@ from app.schemas import ChatRequest
 from app.security import get_current_user
 from app.services.audit import log_audit_failure, write_audit_log
 from app.services.embedding import embed_texts
+from app.services.graph_rag import (
+    build_graph_context,
+    build_provenance,
+    expand_subgraph,
+    find_entities,
+)
 from app.services.llm import call_chat, current_model_name
 from app.services.retrieval import hybrid_search
 
@@ -240,6 +246,8 @@ def _safe_write_audit(
     is_refusal: bool,
     started_at: float,
     injection_flag: bool = False,
+    retrieval_mode: str = "rag",
+    graph_hits=None,
 ) -> None:
     latency_ms = int((time.perf_counter() - started_at) * 1000)
     try:
@@ -257,6 +265,8 @@ def _safe_write_audit(
             model_name=current_model_name(),
             config_version=CONFIG_VERSION,
             injection_flag=injection_flag,
+            retrieval_mode=retrieval_mode,
+            graph_hits=graph_hits,
         )
     except Exception as exc:
         log_audit_failure(
@@ -266,6 +276,106 @@ def _safe_write_audit(
             question=question,
             error=exc,
         )
+
+
+def _run_graphrag_chat(
+    *,
+    current_user: dict,
+    department_id: int,
+    question: str,
+    filter_condition: dict,
+    scene_id: int | None,
+    started_at: float,
+) -> dict:
+    """GraphRAG 分支：实体识别 → 1~2 跳子图扩展 → 节点属性+关系路径拼上下文 → 现有模型回答。"""
+    matched = find_entities(question, department_id, scene_id)
+    nodes: list = []
+    relations: list = []
+    if matched:
+        nodes, relations = expand_subgraph(
+            [node["id"] for node in matched], department_id, scene_id
+        )
+
+    graph_filter_condition = {
+        **filter_condition,
+        "retrieval_mode": "graphrag",
+        "scene_id": scene_id,
+    }
+
+    if not matched or not nodes:
+        refusal_answer = "图谱中无依据"
+        _safe_write_audit(
+            current_user=current_user,
+            department_id=department_id,
+            question=question,
+            answer=refusal_answer,
+            recalled_chunks=[],
+            filter_condition=graph_filter_condition,
+            citations=[],
+            is_refusal=True,
+            started_at=started_at,
+            injection_flag=False,
+            retrieval_mode="graphrag",
+            graph_hits=None,
+        )
+        return {"answer": refusal_answer, "sources": [], "graph_provenance": None}
+
+    provenance = build_provenance(nodes, relations)
+    context = build_graph_context(nodes, relations)
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": f"以下为知识图谱检索结果（<doc> 内为资料）：\n<doc>\n{context}\n</doc>",
+        },
+        {"role": "user", "content": f"问题：{question}"},
+    ]
+
+    try:
+        answer = call_chat(messages)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"大模型调用失败: {exc}")
+
+    raw_answer = answer if isinstance(answer, str) else str(answer)
+    answer, had_refusal_prefix = _strip_leading_refusal(raw_answer)
+    if had_refusal_prefix and not _normalize_refusal_text(answer):
+        answer = raw_answer
+    # 图谱模式不返回 RAG sources，清理模型可能输出的 [n] 引用标记
+    answer = _align_citations(answer, 0)
+    is_refusal = _is_refusal_answer(answer)
+
+    try:
+        conn = _db_connection()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "INSERT INTO chat_history (question, answer, user_id, department_id, created_at) "
+                    "VALUES (%s, %s, %s, %s, %s)",
+                    (question, answer, current_user["id"], department_id,
+                     datetime.datetime.now(datetime.timezone.utc)),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+        print("已保存问答记录")
+    except Exception as exc:
+        print(f"保存问答记录失败: {exc}")
+
+    _safe_write_audit(
+        current_user=current_user,
+        department_id=department_id,
+        question=question,
+        answer=answer,
+        recalled_chunks=[],
+        filter_condition=graph_filter_condition,
+        citations=[],
+        is_refusal=is_refusal,
+        started_at=started_at,
+        injection_flag=False,
+        retrieval_mode="graphrag",
+        graph_hits=provenance,
+    )
+    return {"answer": answer, "sources": [], "graph_provenance": provenance}
 
 
 @router.post("/api/chat")
@@ -280,6 +390,11 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=400, detail="问题不能为空")
     if len(question) > 500:
         raise HTTPException(status_code=400, detail="问题长度不能超过 500 字")
+
+    retrieval_mode = (request.retrieval_mode or "rag").strip().lower()
+    if retrieval_mode not in ("rag", "graphrag"):
+        raise HTTPException(status_code=400, detail="retrieval_mode 仅支持 rag 或 graphrag")
+    scene_id = request.scene_id
 
     limit = max(1, min(request.top_k, TOP_K)) if TOP_K > 0 else max(1, min(request.top_k, 20))
     filter_condition = {
@@ -305,8 +420,21 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
             is_refusal=False,
             started_at=started_at,
             injection_flag=False,
+            retrieval_mode=retrieval_mode,
+            graph_hits=None,
         )
-        return {"answer": answer, "sources": []}
+        return {"answer": answer, "sources": [], "graph_provenance": None}
+
+    # GraphRAG 模式：不走向量检索，按知识图谱实体识别 + 子图扩展回答
+    if retrieval_mode == "graphrag":
+        return _run_graphrag_chat(
+            current_user=current_user,
+            department_id=department_id,
+            question=question,
+            filter_condition=filter_condition,
+            scene_id=scene_id,
+            started_at=started_at,
+        )
 
     try:
         vectors = embed_texts([question])
@@ -364,8 +492,10 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
             is_refusal=True,
             started_at=started_at,
             injection_flag=injection_flag,
+            retrieval_mode=retrieval_mode,
+            graph_hits=None,
         )
-        return {"answer": refusal_answer, "sources": []}
+        return {"answer": refusal_answer, "sources": [], "graph_provenance": None}
 
     blocks = []
     base_sources = []
@@ -470,6 +600,8 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
         is_refusal=is_refusal,
         started_at=started_at,
         injection_flag=injection_flag,
+        retrieval_mode=retrieval_mode,
+        graph_hits=None,
     )
 
-    return {"answer": answer, "sources": final_sources}
+    return {"answer": answer, "sources": final_sources, "graph_provenance": None}
