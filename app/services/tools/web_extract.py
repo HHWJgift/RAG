@@ -161,8 +161,9 @@ def _fetch(url: str) -> tuple[str, str, bytes]:
     raise ToolError("重定向次数超过限制")
 
 
-def _run(args: dict, context: dict) -> dict:
-    url = (args.get("url") or "").strip()
+def extract_url(url: str) -> dict:
+    """抓取并清洗网页正文（复用 SSRF 防护），供 web_extract 工具与网页数据源同步共用。"""
+    url = (url or "").strip()
     if not url:
         raise ToolError("url 不能为空")
 
@@ -187,6 +188,10 @@ def _run(args: dict, context: dict) -> dict:
         "truncated": truncated,
         "summary": f"已提取 {final_url} 正文 {len(text)} 字",
     }
+
+
+def _run(args: dict, context: dict) -> dict:
+    return extract_url(args.get("url") or "")
 
 
 TOOL = Tool(

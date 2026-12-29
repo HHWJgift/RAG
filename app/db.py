@@ -44,6 +44,37 @@ def init_postgres() -> None:
                     cursor.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS superseded_by VARCHAR(36)")
                     cursor.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS injection_suspected BOOLEAN DEFAULT FALSE")
                     cursor.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS preview_text TEXT")
+                    cursor.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS source_type VARCHAR(16) DEFAULT 'upload'")
+                    cursor.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS source_url TEXT")
+                    cursor.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS source_path TEXT")
+                    cursor.execute("ALTER TABLE documents ADD COLUMN IF NOT EXISTS source_meta JSONB DEFAULT '{}'::jsonb")
+                    # ===== 多源数据接入 =====
+                    cursor.execute(
+                        "CREATE TABLE IF NOT EXISTS data_sources ("
+                        "id SERIAL PRIMARY KEY, "
+                        "type VARCHAR(16) NOT NULL, "
+                        "name VARCHAR(255) NOT NULL, "
+                        "config JSONB DEFAULT '{}'::jsonb, "
+                        "department_id INT, "
+                        "visibility VARCHAR(32) DEFAULT 'department', "
+                        "sync_mode VARCHAR(16) DEFAULT 'manual', "
+                        "status VARCHAR(16) DEFAULT 'idle', "
+                        "last_sync_at TIMESTAMP, "
+                        "last_error TEXT, "
+                        "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
+                    )
+                    cursor.execute(
+                        "CREATE TABLE IF NOT EXISTS source_sync_logs ("
+                        "id SERIAL PRIMARY KEY, "
+                        "source_id INT REFERENCES data_sources(id) ON DELETE CASCADE, "
+                        "started_at TIMESTAMP, "
+                        "finished_at TIMESTAMP, "
+                        "fetched INT DEFAULT 0, "
+                        "success_count INT DEFAULT 0, "
+                        "fail_count INT DEFAULT 0, "
+                        "error TEXT, "
+                        "status VARCHAR(16))"
+                    )
                     # 确保 users.role 字段可用，并确保测试账号角色正确（users 表由 init.sql 创建）
                     cursor.execute("SELECT to_regclass('public.users')")
                     if cursor.fetchone()[0] is not None:

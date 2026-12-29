@@ -89,12 +89,12 @@ docker compose down -v            # 删除容器（数据在 ./local_data，不�
 | GET | `/api/me` | 当前登录用户信息（`id` / `username` / `department_id` / `department_name` / `role`，与登录接口一致） |
 | GET | `/health` | 详细健康检查（Qdrant / PostgreSQL / Ollama / MinIO） |
 | GET | `/api/health` | 轻量健康检查，固定返回 `{"status":"ok"}` |
-| POST | `/api/documents` | 上传文档（**需登录**；form-data: `files`，支持多文件）；仅支持 `.pdf` / `.docx` / `.txt` / `.md`；自动版本管理；成功条目 `status` 为 `"ok"`，并返回 `document_id` / `filename` / `chunks` / `size` / `version` / `is_current` / `superseded_doc_id` |
-| GET | `/api/documents` | 文档列表（**需登录**；直接返回数组，字段：`id` / `name` / `previewText`（解析文本前 300 字，来源 `documents.preview_text`） / `size` / `version` / `is_current` / `created_at`；仅本部门；默认只返回当前版本，`?show_all=true` 查看全部版本） |
+| POST | `/api/documents` | 上传文档（**需登录**；form-data: `files`，支持多文件）；支持 `.pdf` / `.docx` / `.txt` / `.md` + 图片 `.jpg/.jpeg/.png/.webp` + 音视频 `.mp3/.wav/.m4a/.mp4/.mov`；自动版本管理；成功条目 `status` 为 `"ok"`，返回 `document_id` / `filename` / `chunks` / `size` / `version` / `is_current` / `superseded_doc_id` / `source_type` / `source_url` / `source_path` |
+| GET | `/api/documents` | 文档列表（**需登录**；直接返回数组，字段：`id` / `name` / `previewText`（解析文本前 300 字，来源 `documents.preview_text`） / `size` / `version` / `is_current` / `source_type` / `source_url` / `source_path` / `source_meta` / `created_at`；仅本部门；默认只返回当前版本，`?show_all=true` 查看全部版本） |
 | GET | `/api/documents/{id}` | 用户预览：直接返回原文件流（**需登录**；仅限本部门；`?download=1` 下载），不做任何文本转换 |
 | GET | `/api/documents/{id}/preview_text` | 在线文本预览（**需登录**；仅限本部门；支持 `.docx` / `.txt` / `.md`，用 MarkItDown 解析返回 `text/plain`；PDF/图片请使用原文件流接口） |
 | DELETE | `/api/documents/{id}` | 删除文档（**需登录**；普通用户仅限本部门、跨部门 403，**admin 可跨部门删除**；删除当前版本时自动恢复最大 version 的旧版为当前版本并重建向量，无旧版则返回明确说明） |
-| POST | `/api/chat` | RAG 问答（**需登录**；`retrieval_mode=rag\|graphrag`（默认 rag），可选 `scene_id`；混合检索 + 阈值过滤，仅本部门当前版本；**混合检索分数为归一加权后的分数（向量 0.6 + 关键词 0.4），阈值随之重新标定（默认 0.25）**；无命中直接拒答 `{"answer":"未找到","sources":[]}`；graphrag 响应含 `graph_provenance`（null 或 `{nodes,relations,source_docs}`）；纯文本答案 + 引用片段，问题上限 500 字；写入 chat_history 与 audit_logs） |
+| POST | `/api/chat` | RAG 问答（**需登录**；`retrieval_mode=rag\|graphrag`（默认 rag），可选 `scene_id`；混合检索 + 阈值过滤，仅本部门当前版本；**混合检索分数为归一加权后的分数（向量 0.6 + 关键词 0.4），阈值随之重新标定（默认 0.25）**；无命中直接拒答 `{"answer":"未找到","sources":[]}`；graphrag 响应含 `graph_provenance`（null 或 `{nodes,relations,source_docs}`）；`sources` 含 `source_type/source_url/source_path/timestamp/frame_pos`；纯文本答案 + 引用片段，问题上限 500 字；写入 chat_history 与 audit_logs） |
 | GET | `/api/admin/audits` | 审计列表（**仅 admin**；筛选 `username` / `department_id` / `is_refusal` / `start_time` / `end_time`，分页 `page` / `page_size`） |
 | GET | `/api/admin/audits/{id}` | 审计详情（**仅 admin**；含 `recalled_chunks` / `filter_condition` / `citations`） |
 | GET | `/api/admin/audits/export` | 按相同筛选条件导出 CSV（**仅 admin**，`text/csv`） |
@@ -114,6 +114,12 @@ docker compose down -v            # 删除容器（数据在 ./local_data，不�
 | GET | `/api/admin/graph/scenes` | 图谱场景列表（**仅 admin**；返回 `{total, total_nodes, total_relations, items:[{id,name,description,department_id,node_count,relation_count,entity_types}]}`） |
 | GET | `/api/admin/graph/nodes` | 图谱节点查询（**仅 admin**；`scene_id` / `keyword` / `entity_type` / `page` / `page_size`；返回 `{total,page,page_size,items}`） |
 | GET | `/api/admin/graph/nodes/{id}/neighbors` | 图谱节点 1 跳邻居（**仅 admin**；返回 `{node, neighbors:[{node,relation_type,direction}]}`，`direction` 为 `out`/`in`） |
+| GET | `/api/admin/sources` | 数据源列表（**仅 admin**；返回 `{total,items}`，`config` 敏感字段打码） |
+| POST | `/api/admin/sources` | 新建数据源（**仅 admin**；`{type,name,config,visibility,sync_mode}`；`type=local/web/ftp/db/api`） |
+| PATCH | `/api/admin/sources/{id}` | 修改数据源（**仅 admin**；仅本部门；可改 `name/config/visibility/sync_mode`） |
+| DELETE | `/api/admin/sources/{id}` | 删除数据源（**仅 admin**；仅本部门） |
+| POST | `/api/admin/sources/{id}/sync` | 立即同步（**仅 admin**；后台执行并返回 `running`，状态可查；同源并发同步返回 409） |
+| GET | `/api/admin/sources/{id}/logs` | 同步日志（**仅 admin**；`id/source_id/started_at/finished_at/fetched/success_count/fail_count/error/status`） |
 
 上传与问答示例（Windows 下中文请用 UTF-8 文件，避免 GBK 乱码）：
 
@@ -194,6 +200,23 @@ curl.exe -b cookies.txt -H "Content-Type: application/json" --data-binary "@ques
 - **审计标记**：**只要本次检索召回的 hits 中存在 `injection_suspected=true` 的片段（无论是否被剔除、是否进入最终 sources），审计 `injection_flag` 即写 `true`**；寒暄（不检索）、无命中、正常无注入问答为 `false`。`audit_logs` 含 `injection_flag BOOLEAN DEFAULT FALSE`（启动时自动 `ALTER TABLE ADD COLUMN IF NOT EXISTS`），审计列表/详情/CSV 导出均返回该字段。
 - **存量重扫**：`POST /api/admin/injection/rescan` 按新规则重算全部文档的 Qdrant payload 与 `documents.injection_suspected`（不重新向量化），用于修正历史误标文档。
 - **引用校验**：沿用节点 3 的 `[n]` 引用对齐（越界标记删除），未重复实现。
+
+## 多源多模态知识接入
+
+- **存储（启动自动建表/加列）**：`data_sources`（type/name/config/department_id/visibility/sync_mode/status/last_sync_at/last_error/created_at）、`source_sync_logs`（source_id/started_at/finished_at/fetched/success_count/fail_count/error/status）；`documents` 增加 `source_type`（默认 `upload`）、`source_url`、`source_path`、`source_meta`；Qdrant payload 同步带 `source_type`、`source_url`、`source_path`、`page`、`timestamp`、`frame_pos`。
+- **统一接入流水线**（`app/services/ingest.py`）：解析→切片→注入检测→向量化→Qdrant→PostgreSQL（含来源字段）；支持 `text`/`bytes`；同一来源（`source_type + source_url/source_path`）已存在时更新原文档、不重复入库；web/api 文本未变化（checksum 相同）时跳过重算。
+- **4 类来源同步**（`app/services/sources.py`）：由 `POST /api/admin/sources/{id}/sync` 触发后台线程执行，`status` 置 `running`，完成后写 `source_sync_logs` 并更新 `status/last_sync_at/last_error`；失败可重试。
+  - `web`：配置 `urls`（或 `url`、`max_urls`）；复用 `web_extract`（仅 http/https、禁止内网/保留地址、限制重定向与字节）；按 `source_url` 去重，重新抓取内容变化时更新原文档；
+  - `ftp`：`host`/`port`/`directory`/`username`/`password`（支持 `password_env`）；递归列目录（上限 `SOURCE_SYNC_MAX_ITEMS`），按 `路径 + 大小 + 修改时间` 增量去重，未变化跳过，变化/新增则下载接入；
+  - `db`：`dsn` 或 `host/port/database/user/password(_env)` + `query`（只读 SQL）或 `table/view`；只读会话（`readonly=True`），拒绝写关键字与多语句；按行拼 `列: 值` 文本接入，行数上限 `SOURCE_DB_MAX_ROWS`；
+  - `api`：`url`/`method`/`headers`/`params`/`pagination`(`param`/`start`/`size_param`/`size`/`max_pages`)/`items_path`/`text_field`/`url_field`；支持 `${ENV}` 模板；按提取文本接入并按 `url_field` 或 `url#page-item` 去重更新；`sync_mode=schedule` 时后台调度线程按 `config.schedule_interval_minutes`（默认 60）自动同步（间隔由 `SOURCE_SCHEDULER_INTERVAL_SECONDS` 控制检查频率）。
+- **凭证与脱敏**：支持环境变量模板 `${ENV}` 或 `password_env`/`token_env`；`GET/PATCH /api/admin/sources` 返回的 `config` 中 password/token/secret/api_key/Authorization 等敏感键值统一打码为 `***`（`*_env` 变量名保留显示）；错误信息与日志脱敏，不打印密钥。
+- **多模态上传**：白名单扩展到 `.pdf/.docx/.txt/.md` + 图片 `.jpg/.jpeg/.png/.webp` + 音视频 `.mp3/.wav/.m4a/.mp4/.mov`。
+  - 图片：Pillow 校验分辨率（`IMAGE_MAX_WIDTH/HEIGHT`）→ 智谱 OCR 提字；原图存 MinIO 可预览；
+  - 音视频：`MEDIA_MAX_BYTES` / `MEDIA_MAX_DURATION_SECONDS` 上限校验（mutagen 探测时长）→ ASR 转写带时间戳 → 切片 payload 带 `timestamp`（秒）与 `frame_pos`（暂按秒级位置），来源可回到第几秒；
+  - 扫描 PDF：`pypdfium2` 逐页渲染 PNG 后逐页 OCR（不再直接传 `application/pdf` 给 OCR，修复 400）；文本型 PDF 仍走 MarkItDown。
+- **接口字段扩展**：`POST /api/documents` 返回补 `source_type/source_url/source_path`；`GET /api/documents` 补 `source_type/source_url/source_path/source_meta`；`/api/chat` 的 `sources` 与 `/api/admin/retrieval/debug` 的 hits 增加 `source_type/source_url/source_path/timestamp/frame_pos`（原字段结构不变）。
+- **权限**：数据源全部接口要求 `require_admin`（未登录 401、普通用户 403）；按数据源 `department_id` 隔离，跨部门访问/操作返回 403/404。
 
 ## 知识图谱与 GraphRAG
 
@@ -375,6 +398,16 @@ curl.exe -b cookies.txt -H "Content-Type: application/json" --data-binary "@ques
     - **认不出实体**：问“完全不存在的实体 XYZ 是什么”且 `retrieval_mode=graphrag` → 返回 `{"answer":"图谱中无依据","sources":[],"graph_provenance":null}`，审计 `is_refusal=true`、`retrieval_mode=graphrag`、`graph_hits IS NULL`（可用 `SELECT question, retrieval_mode, graph_hits FROM audit_logs ORDER BY id DESC LIMIT 3;` 核对）；
     - **401 / 403 / 跨部门**：未登录调任意 `/api/admin/graph/*` 返回 401；`B_user`（普通用户）调用返回 403；B 部门管理员看不到/导不出/导入不影响 A 部门图谱；`GET /api/admin/graph/nodes/{A部门节点id}/neighbors` 用 B 部门管理员访问返回 403；
     - **RAG 回归**：不传 `retrieval_mode` 或传 `rag` 时，原有问答/拒答/引用/审计行为不变（仅响应多 `graph_provenance: null` 字段），`audit_logs.retrieval_mode='rag'`、`graph_hits IS NULL`。
+21. 第 4 步（多源多模态接入）验收：
+    - **建表/加列**：`docker compose exec postgres psql -U root -d rag -c "\dt"` 应含 `data_sources`、`source_sync_logs`；`\d documents` 应含 `source_type/source_url/source_path/source_meta`；
+    - **权限**：未登录调 `/api/admin/sources*` → 401；`B_user`（普通用户）→ 403；B 部门管理员访问/修改/删除/同步 A 部门数据源 → 403/404；
+    - **CRUD + 凭证脱敏**：`POST /api/admin/sources` 创建 `{"type":"web","name":"官网","config":{"urls":["https://example.com/page"],"headers":{"Authorization":"Bearer ${MY_TOKEN}"}}}`（`MY_TOKEN` 配置在 `.env`）；`GET /api/admin/sources` 返回中 `headers.Authorization` 应为 `***`，不出现真实 token；`PATCH` 改名/改配置、`DELETE` 正常；
+    - **后台同步与日志**：`POST /api/admin/sources/{id}/sync` 立即返回 `{"status":"running"}`；重复调用返回 409；轮询 `GET /api/admin/sources` 状态变为 `success`/`failed`；`GET /api/admin/sources/{id}/logs` 看到 `fetched/success_count/fail_count/error/status`；再次同步同一 URL 不产生重复文档（`documents` 中 `source_url` 唯一命中一条，内容变化时更新原文档）；
+    - **SSRF**：web 源配置 `urls:["http://127.0.0.1/"]` 同步后失败并记录明确原因（禁止访问本机或内网地址）；
+    - **FTP/DB/API**：分别创建 ftp/db/api 源并同步（失败时 `last_error` 与日志给出原因）；FTP 再次同步未变更文件应跳过（按路径+大小+修改时间增量）；DB 源传写 SQL 会被拒绝（只允许只读查询）；API 分页/字段路径正确提取并按来源去重；
+    - **多模态上传**：上传 `.png/.jpg` 返回文本由 OCR 提取、`GET /api/documents/{id}` 可预览原图；上传 `.mp3/.mp4` 转写成功，`/api/chat` 的 `sources` 含 `timestamp`/`frame_pos`（如 `0`、`12` 秒）可定位原音频第几秒；超过 `MEDIA_MAX_BYTES`/`IMAGE_MAX_HEIGHT`/`MEDIA_MAX_DURATION_SECONDS` 返回明确错误；未配置 ASR 时返回“未配置 ASR 服务…”；
+    - **来源字段**：`POST /api/documents` 成功项含 `source_type="upload"`；同步入库文档 `GET /api/documents` 显示对应 `source_type/source_url/source_path`；`/api/chat` 的 `sources` 含 `source_type/source_url/source_path/timestamp/frame_pos`（原字段不变）；
+    - **扫描 PDF**：上传扫描版 PDF 仍逐页渲染 PNG 后 OCR，无 `application/pdf` 400 错误。
 
 ## 配置（.env）
 
@@ -430,6 +463,12 @@ cp .env.example .env              # Windows PowerShell: Copy-Item .env.example .
 | `TOOL_WEB_MAX_BYTES` / `TOOL_WEB_MAX_CHARS` | `2097152` / `5000` | `web_extract` 抓取字节上限 / 输出字符上限 |
 | `TOOL_EMAIL_RATE_LIMIT_PER_MIN` / `TOOL_FEISHU_RATE_LIMIT_PER_MIN` | `5` / `10` | email / feishu 每用户每分钟调用上限 |
 | `TOOL_EMAIL_MAX_RECIPIENTS` / `TOOL_EMAIL_MAX_ATTACHMENTS` | `20` / `5` | 邮件收件人 / 附件数量上限 |
+| `MEDIA_MAX_BYTES` / `IMAGE_MAX_WIDTH` / `IMAGE_MAX_HEIGHT` / `MEDIA_MAX_DURATION_SECONDS` | `52428800` / `8000` / `8000` / `600` | 媒体上传大小（字节）、图片分辨率、音视频时长（秒）上限 |
+| `ASR_API_URL` / `ASR_API_KEY` / `ASR_MODEL` / `ASR_TIMEOUT` | 空 / 空（回退 `ZHIPU_API_KEY`）/ `glm-asr` / `300` | 音视频转写服务（OpenAI 兼容 `/audio/transcriptions`） |
+| `SOURCE_SYNC_MAX_ITEMS` / `SOURCE_FILE_MAX_BYTES` | `200` / `52428800` | 单次同步条目上限 / FTP 文件大小上限 |
+| `SOURCE_FTP_TIMEOUT` / `SOURCE_DB_TIMEOUT` / `SOURCE_DB_MAX_ROWS` | `20` / `15` / `500` | FTP / DB 超时与 DB 行数上限 |
+| `SOURCE_API_TIMEOUT` / `SOURCE_API_MAX_PAGES` | `20` / `20` | API 超时与分页上限 |
+| `SOURCE_SCHEDULER_INTERVAL_SECONDS` | `60` | 定时同步调度检查间隔（秒） |
 
 云端模式示例：
 

@@ -25,6 +25,7 @@ from app.routers.audit import router as audit_router
 from app.routers.chat import router as chat_router
 from app.routers.documents import cleanup_orphan_documents, router as documents_router
 from app.routers.graph import router as graph_router
+from app.routers.sources import router as sources_router
 from app.routers.tools import router as tools_router
 from app.schemas import LoginRequest
 from app.security import _verify_password, get_current_user
@@ -37,6 +38,12 @@ async def lifespan(app: FastAPI):
     init_with_retry()
     init_postgres()
     cleanup_orphan_documents()
+    try:
+        from app.services.sources import start_scheduler
+
+        start_scheduler()
+    except Exception as exc:
+        print(f"启动数据源定时调度失败: {exc}")
     yield
 
 
@@ -191,4 +198,5 @@ app.include_router(chat_router)
 app.include_router(audit_router)
 app.include_router(admin_router)
 app.include_router(graph_router)
+app.include_router(sources_router)
 app.include_router(tools_router)

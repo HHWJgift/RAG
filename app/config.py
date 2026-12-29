@@ -143,12 +143,15 @@ HYBRID_KEYWORD_WEIGHT = float(os.getenv("HYBRID_KEYWORD_WEIGHT", "0.4"))
 SUSPICIOUS_SCORE_FACTOR = float(os.getenv("SUSPICIOUS_SCORE_FACTOR", "0.5"))
 
 TEXT_EXTS = {".txt", ".md", ".markdown", ".csv", ".log"}
-ALLOWED_UPLOAD_EXTS = {".pdf", ".docx", ".txt", ".md"}
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+AUDIO_VIDEO_EXTS = {".mp3", ".wav", ".m4a", ".mp4", ".mov"}
+ALLOWED_UPLOAD_EXTS = {".pdf", ".docx", ".txt", ".md"} | IMAGE_EXTS | AUDIO_VIDEO_EXTS
 
 OCR_MIME_TYPES = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
     ".pdf": "application/pdf",
 }
 
@@ -186,3 +189,23 @@ TOOL_FILE_MAX_BYTES = int(os.getenv("TOOL_FILE_MAX_BYTES", str(2 * 1024 * 1024))
 TOOL_FILE_MAX_ROWS = int(os.getenv("TOOL_FILE_MAX_ROWS", "2000"))
 TOOL_WEB_MAX_BYTES = int(os.getenv("TOOL_WEB_MAX_BYTES", str(2 * 1024 * 1024)))
 TOOL_WEB_MAX_CHARS = int(os.getenv("TOOL_WEB_MAX_CHARS", "5000"))
+
+# ===== 多模态（图片 OCR / 音视频 ASR） =====
+MEDIA_MAX_BYTES = int(os.getenv("MEDIA_MAX_BYTES", str(50 * 1024 * 1024)))
+IMAGE_MAX_WIDTH = int(os.getenv("IMAGE_MAX_WIDTH", "8000"))
+IMAGE_MAX_HEIGHT = int(os.getenv("IMAGE_MAX_HEIGHT", "8000"))
+MEDIA_MAX_DURATION_SECONDS = int(os.getenv("MEDIA_MAX_DURATION_SECONDS", "600"))
+ASR_API_URL = os.getenv("ASR_API_URL", "")
+ASR_API_KEY = os.getenv("ASR_API_KEY", "") or ZHIPU_API_KEY
+ASR_MODEL = os.getenv("ASR_MODEL", "glm-asr")
+ASR_TIMEOUT = float(os.getenv("ASR_TIMEOUT", "300"))
+
+# ===== 多源数据接入（data_sources 同步） =====
+SOURCE_SYNC_MAX_ITEMS = int(os.getenv("SOURCE_SYNC_MAX_ITEMS", "200"))
+SOURCE_FILE_MAX_BYTES = int(os.getenv("SOURCE_FILE_MAX_BYTES", str(50 * 1024 * 1024)))
+SOURCE_FTP_TIMEOUT = float(os.getenv("SOURCE_FTP_TIMEOUT", "20"))
+SOURCE_DB_TIMEOUT = int(os.getenv("SOURCE_DB_TIMEOUT", "15"))
+SOURCE_DB_MAX_ROWS = int(os.getenv("SOURCE_DB_MAX_ROWS", "500"))
+SOURCE_API_TIMEOUT = float(os.getenv("SOURCE_API_TIMEOUT", "20"))
+SOURCE_API_MAX_PAGES = int(os.getenv("SOURCE_API_MAX_PAGES", "20"))
+SOURCE_SCHEDULER_INTERVAL_SECONDS = int(os.getenv("SOURCE_SCHEDULER_INTERVAL_SECONDS", "60"))

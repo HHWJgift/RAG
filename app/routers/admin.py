@@ -8,13 +8,13 @@ from minio.error import S3Error
 from pydantic import BaseModel
 from qdrant_client.http import models as qm
 
-from app.config import MINIO_BUCKET, QDRANT_COLLECTION, SCORE_THRESHOLD
+from app.config import AUDIO_VIDEO_EXTS, MINIO_BUCKET, QDRANT_COLLECTION, SCORE_THRESHOLD
 from app.db import _db_connection
 from app.routers.audit import require_admin
 from app.services.embedding import embed_texts
 from app.services.graph_rag import build_provenance, expand_subgraph, find_entities
 from app.services.injection import detect_injection
-from app.services.parsing import chunk_text, parse_document
+from app.services.parsing import chunk_text, parse_document, transcribe_media
 from app.services.retrieval import hybrid_search
 from app.services.storage import minio_client
 from app.services.vector_store import qdrant
@@ -116,7 +116,8 @@ def _get_document_for_reindex(doc_id: str):
     try:
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cursor:
             cursor.execute(
-                "SELECT id, filename, department_id, version, is_current FROM documents WHERE id = %s",
+                "SELECT id, filename, department_id, version, is_current, source_type, source_url, source_path "
+                "FROM documents WHERE id = %s",
                 (doc_id,),
             )
             row = cursor.fetchone()
@@ -152,8 +153,19 @@ def _reindex_document(
     except S3Error as exc:
         raise ValueError(f"MinIO 读取失败: {exc}")
 
-    text = parse_document(filename, data)
-    chunks = chunk_text(text)
+    ext = "." + filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
+    if ext in AUDIO_VIDEO_EXTS:
+        chunk_items = transcribe_media(filename, data)
+        chunks = [item["text"] for item in chunk_items]
+        chunk_metas = [
+            {"timestamp": item.get("timestamp"), "frame_pos": item.get("frame_pos")}
+            for item in chunk_items
+        ]
+        text = "\n\n".join(chunks)
+    else:
+        text = parse_document(filename, data)
+        chunks = chunk_text(text)
+        chunk_metas = [{} for _ in chunks]
     if not chunks:
         raise ValueError("未解析出可用文本")
     preview_text = text[:300]
@@ -198,11 +210,16 @@ def _reindex_document(
                 "is_current": is_current,
                 "chapter": "",
                 "page": 0,
+                "timestamp": chunk_metas[index].get("timestamp"),
+                "frame_pos": chunk_metas[index].get("frame_pos"),
                 "chunk_index": index,
                 "text": chunk,
                 "object_name": obj.object_name,
                 "created_at": time.time(),
                 "injection_suspected": injection_flags[index],
+                "source_type": doc.get("source_type") or "upload",
+                "source_url": doc.get("source_url"),
+                "source_path": doc.get("source_path"),
             },
         )
         for index, (chunk, vector) in enumerate(zip(chunks, vectors))
@@ -511,8 +528,13 @@ def admin_retrieval_debug(
             "chunk_index": payload.get("chunk_index"),
             "chapter": payload.get("chapter") or "",
             "page": payload.get("page") or 0,
+            "timestamp": payload.get("timestamp"),
+            "frame_pos": payload.get("frame_pos"),
             "score": hit.get("score"),
             "text": payload.get("text", ""),
+            "source_type": payload.get("source_type") or "upload",
+            "source_url": payload.get("source_url"),
+            "source_path": payload.get("source_path"),
             "below_threshold": bool(hit.get("below_threshold")),
             "injection_suspected": bool(payload.get("injection_suspected")),
             "source": hit.get("source"),

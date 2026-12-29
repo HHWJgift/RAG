@@ -15,7 +15,10 @@ from qdrant_client.http import models as qm
 
 from app.config import (
     ALLOWED_UPLOAD_EXTS,
+    AUDIO_VIDEO_EXTS,
+    IMAGE_EXTS,
     MAX_UPLOAD_MB,
+    MEDIA_MAX_BYTES,
     MINIO_BUCKET,
     QDRANT_COLLECTION,
 )
@@ -23,7 +26,7 @@ from app.db import _db_connection, _get_document_department_info
 from app.security import get_current_user
 from app.services.embedding import embed_texts
 from app.services.injection import detect_injection
-from app.services.parsing import chunk_text, parse_document
+from app.services.parsing import chunk_text, parse_document, transcribe_media
 from app.services.storage import minio_client
 from app.services.vector_store import qdrant
 from app.services.versioning import (
@@ -111,12 +114,16 @@ def upload_document(
             ext = os.path.splitext(filename)[1].lower()
             if ext not in ALLOWED_UPLOAD_EXTS:
                 raise ValueError(
-                    f"不支持的文件类型 {ext or '(无扩展名)'}，仅支持 .pdf / .docx / .txt / .md"
+                    f"不支持的文件类型 {ext or '(无扩展名)'}，仅支持 .pdf / .docx / .txt / .md、"
+                    "图片(.jpg/.jpeg/.png/.webp)、音视频(.mp3/.wav/.m4a/.mp4/.mov)"
                 )
             data = file.file.read()
             if not data:
                 raise ValueError("文件为空")
-            if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
+            if ext in AUDIO_VIDEO_EXTS or ext in IMAGE_EXTS:
+                if len(data) > MEDIA_MAX_BYTES:
+                    raise ValueError(f"媒体文件超过大小限制（最大 {MEDIA_MAX_BYTES} 字节）")
+            elif len(data) > MAX_UPLOAD_MB * 1024 * 1024:
                 raise ValueError(f"文件超过 {MAX_UPLOAD_MB}MB 限制")
 
             doc_id = str(uuid.uuid4())
@@ -135,6 +142,9 @@ def upload_document(
                     "version": existing.get("version", 1),
                     "is_current": True,
                     "superseded_doc_id": None,
+                    "source_type": existing.get("source_type") or "upload",
+                    "source_url": existing.get("source_url"),
+                    "source_path": existing.get("source_path"),
                     "message": "文件内容未变化，未创建新版本",
                 })
                 continue
@@ -154,8 +164,18 @@ def upload_document(
                 raise ValueError(f"MinIO 存储失败: {exc}")
 
             try:
-                text = parse_document(filename, data)
-                chunks = chunk_text(text)
+                if ext in AUDIO_VIDEO_EXTS:
+                    chunk_items = transcribe_media(filename, data)
+                    chunks = [item["text"] for item in chunk_items]
+                    chunk_metas = [
+                        {"timestamp": item.get("timestamp"), "frame_pos": item.get("frame_pos")}
+                        for item in chunk_items
+                    ]
+                    text = "\n\n".join(chunks)
+                else:
+                    text = parse_document(filename, data)
+                    chunks = chunk_text(text)
+                    chunk_metas = [{} for _ in chunks]
                 if not chunks:
                     raise ValueError("未解析出可用文本")
                 preview_text = text[:300]
@@ -177,11 +197,16 @@ def upload_document(
                             "is_current": True,
                             "chapter": "",
                             "page": 0,
+                            "timestamp": chunk_metas[index].get("timestamp"),
+                            "frame_pos": chunk_metas[index].get("frame_pos"),
                             "chunk_index": index,
                             "text": chunk,
                             "object_name": object_name,
                             "created_at": time.time(),
                             "injection_suspected": injection_flags[index],
+                            "source_type": "upload",
+                            "source_url": None,
+                            "source_path": None,
                         },
                     )
                     for index, (chunk, vector) in enumerate(zip(chunks, vectors))
@@ -202,11 +227,12 @@ def upload_document(
                             "INSERT INTO documents "
                             "(id, filename, size, chunk_count, owner_id, department_id, "
                             "version, checksum, is_current, superseded_by, injection_suspected, "
-                            "preview_text, created_at) "
-                            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                            "preview_text, source_type, source_url, source_path, source_meta, created_at) "
+                            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                             (doc_id, filename, len(data), len(chunks), owner_id, department_id,
                              version_info["version"], checksum, True, None,
                              document_injection_suspected, preview_text,
+                             "upload", None, None, psycopg2.extras.Json({"ext": ext}),
                              datetime.datetime.now(datetime.timezone.utc)),
                         )
                     conn.commit()
@@ -259,6 +285,9 @@ def upload_document(
                 "version": version_info["version"],
                 "is_current": True,
                 "superseded_doc_id": superseded_doc_id,
+                "source_type": "upload",
+                "source_url": None,
+                "source_path": None,
             })
         except Exception as exc:
             if superseded_doc_id:
@@ -289,7 +318,8 @@ def list_documents(
         raise HTTPException(status_code=403, detail="当前用户未分配部门，无法查看文档列表")
 
     sql = (
-        "SELECT id, filename, size, version, is_current, preview_text, created_at "
+        "SELECT id, filename, size, version, is_current, preview_text, "
+        "source_type, source_url, source_path, source_meta, created_at "
         "FROM documents WHERE department_id = %s"
     )
     if not show_all:
@@ -311,6 +341,10 @@ def list_documents(
             "size": row["size"],
             "version": row.get("version"),
             "is_current": row.get("is_current"),
+            "source_type": row.get("source_type") or "upload",
+            "source_url": row.get("source_url"),
+            "source_path": row.get("source_path"),
+            "source_meta": row.get("source_meta") or {},
             "created_at": row["created_at"].isoformat() if row.get("created_at") else None,
         }
         for row in rows
@@ -411,7 +445,15 @@ def preview_document_text(doc_id: str, current_user: dict = Depends(get_current_
     return Response(content=text, media_type="text/plain")
 
 
-def _index_previous_version(doc_id: str, filename: str, department_id: int, version: int) -> dict:
+def _index_previous_version(
+    doc_id: str,
+    filename: str,
+    department_id: int,
+    version: int,
+    source_type: str | None = None,
+    source_url: str | None = None,
+    source_path: str | None = None,
+) -> dict:
     """删除当前版本后恢复旧版本索引：读 MinIO 原文件 → 解析/切片/检测注入/向量化 → Qdrant。"""
     objects = list(minio_client.list_objects(MINIO_BUCKET, prefix=f"{doc_id}/", recursive=True))
     if not objects:
@@ -428,8 +470,19 @@ def _index_previous_version(doc_id: str, filename: str, department_id: int, vers
     except S3Error as exc:
         raise ValueError(f"MinIO 读取失败: {exc}")
 
-    text = parse_document(stored_name, data)
-    chunks = chunk_text(text)
+    ext = os.path.splitext(stored_name)[1].lower()
+    if ext in AUDIO_VIDEO_EXTS:
+        chunk_items = transcribe_media(stored_name, data)
+        chunks = [item["text"] for item in chunk_items]
+        chunk_metas = [
+            {"timestamp": item.get("timestamp"), "frame_pos": item.get("frame_pos")}
+            for item in chunk_items
+        ]
+        text = "\n\n".join(chunks)
+    else:
+        text = parse_document(stored_name, data)
+        chunks = chunk_text(text)
+        chunk_metas = [{} for _ in chunks]
     if not chunks:
         raise ValueError("未解析出可用文本")
     preview_text = text[:300]
@@ -460,11 +513,16 @@ def _index_previous_version(doc_id: str, filename: str, department_id: int, vers
                 "is_current": True,
                 "chapter": "",
                 "page": 0,
+                "timestamp": chunk_metas[index].get("timestamp"),
+                "frame_pos": chunk_metas[index].get("frame_pos"),
                 "chunk_index": index,
                 "text": chunk,
                 "object_name": obj.object_name,
                 "created_at": time.time(),
                 "injection_suspected": injection_flags[index],
+                "source_type": source_type or "upload",
+                "source_url": source_url,
+                "source_path": source_path,
             },
         )
         for index, (chunk, vector) in enumerate(zip(chunks, vectors))
@@ -570,8 +628,8 @@ def delete_document(doc_id: str, current_user: dict = Depends(get_current_user))
         try:
             with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cursor:
                 cursor.execute(
-                    "SELECT id, filename, department_id, version FROM documents "
-                    "WHERE department_id = %s AND filename = %s AND id <> %s "
+                    "SELECT id, filename, department_id, version, source_type, source_url, source_path "
+                    "FROM documents WHERE department_id = %s AND filename = %s AND id <> %s "
                     "ORDER BY version DESC LIMIT 1",
                     (doc_department, doc_info["filename"], doc_id),
                 )
@@ -592,6 +650,9 @@ def delete_document(doc_id: str, current_user: dict = Depends(get_current_user))
                 previous_doc["filename"],
                 doc_department,
                 int(previous_doc.get("version") or 1),
+                previous_doc.get("source_type"),
+                previous_doc.get("source_url"),
+                previous_doc.get("source_path"),
             )
         except Exception as exc:
             print(f"恢复旧版本文档索引失败: {previous_doc['id']}: {exc}")

@@ -8,10 +8,20 @@ import httpx
 from markitdown import MarkItDown
 
 from app.config import (
+    ASR_API_KEY,
+    ASR_API_URL,
+    ASR_MODEL,
+    ASR_TIMEOUT,
+    AUDIO_VIDEO_EXTS,
     CHUNK_OVERLAP,
     CHUNK_SIZE,
     GLM_BASE_URL,
     GLM_OCR_MODEL,
+    IMAGE_EXTS,
+    IMAGE_MAX_HEIGHT,
+    IMAGE_MAX_WIDTH,
+    MEDIA_MAX_DURATION_SECONDS,
+    MEDIA_MAX_BYTES,
     OCR_MIME_TYPES,
     TEXT_EXTS,
     ZHIPU_API_KEY,
@@ -22,6 +32,154 @@ markitdown = MarkItDown()
 # 扫描件 PDF 逐页渲染 OCR 限制
 _PDF_OCR_MAX_PAGES = 20
 _PDF_OCR_RENDER_SCALE = 2.0
+
+
+def _validate_image_resolution(data: bytes) -> None:
+    """校验图片可解析且分辨率不超过配置上限。"""
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(data)) as image:
+            width, height = image.size
+    except Exception as exc:
+        raise ValueError(f"图片解析失败: {exc}")
+    if width > IMAGE_MAX_WIDTH or height > IMAGE_MAX_HEIGHT:
+        raise ValueError(
+            f"图片分辨率超过限制（最大 {IMAGE_MAX_WIDTH}x{IMAGE_MAX_HEIGHT}，当前 {width}x{height}）"
+        )
+
+
+def _probe_media_duration(data: bytes, ext: str) -> float | None:
+    """尝试用 mutagen 探测音视频时长（秒）；探测不到返回 None。"""
+    try:
+        import mutagen
+    except Exception:
+        return None
+
+    audio = None
+    try:
+        audio = mutagen.File(io.BytesIO(data))
+    except Exception:
+        audio = None
+    if audio is None:
+        try:
+            from mutagen.mp3 import MP3
+            from mutagen.mp4 import MP4
+            from mutagen.wave import WAVE
+
+            cls = {".mp3": MP3, ".m4a": MP4, ".mp4": MP4, ".mov": MP4, ".wav": WAVE}.get(ext)
+            if cls is not None:
+                audio = cls(io.BytesIO(data))
+        except Exception:
+            audio = None
+    if audio is None or getattr(audio, "info", None) is None:
+        return None
+    length = getattr(audio.info, "length", None)
+    try:
+        return float(length) if length is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def validate_media_file(data: bytes, filename: str) -> float | None:
+    """校验音视频大小与时长，返回探测到的时长（秒，可能为 None）。"""
+    ext = os.path.splitext(filename)[1].lower()
+    if len(data) > MEDIA_MAX_BYTES:
+        raise ValueError(f"媒体文件超过大小限制（最大 {MEDIA_MAX_BYTES} 字节）")
+    duration = _probe_media_duration(data, ext)
+    if duration is not None and duration > MEDIA_MAX_DURATION_SECONDS:
+        raise ValueError(
+            f"音视频时长超过限制（最大 {MEDIA_MAX_DURATION_SECONDS} 秒，当前 {int(duration)} 秒）"
+        )
+    return duration
+
+
+def _transcribe_with_asr(data: bytes, filename: str) -> list[dict]:
+    """调用 ASR 服务（OpenAI 兼容 / 智谱转写接口）获取带时间戳的分段。"""
+    if not ASR_API_URL:
+        raise RuntimeError("未配置 ASR 服务：请在环境变量中设置 ASR_API_URL")
+    if not ASR_API_KEY:
+        raise RuntimeError("未配置 ASR 服务：请在环境变量中设置 ASR_API_KEY（或 ZHIPU_API_KEY）")
+
+    headers = {"Authorization": f"Bearer {ASR_API_KEY}"}
+    files = {"file": (filename, data, "application/octet-stream")}
+    form = {"model": ASR_MODEL, "response_format": "verbose_json"}
+    try:
+        with httpx.Client(timeout=ASR_TIMEOUT) as client:
+            resp = client.post(ASR_API_URL, headers=headers, data=form, files=files)
+    except httpx.TimeoutException:
+        raise RuntimeError("ASR 转写请求超时")
+    except Exception:
+        raise RuntimeError("ASR 转写请求失败，请检查 ASR_API_URL 与网络")
+    if resp.status_code >= 400:
+        raise RuntimeError(f"ASR 服务返回错误（HTTP {resp.status_code}）")
+    try:
+        body = resp.json()
+    except Exception:
+        raise RuntimeError("ASR 服务返回非 JSON 响应")
+
+    segments: list[dict] = []
+    raw_segments = body.get("segments")
+    if isinstance(raw_segments, list) and raw_segments:
+        for seg in raw_segments:
+            if not isinstance(seg, dict):
+                continue
+            text = str(seg.get("text") or "").strip()
+            if not text:
+                continue
+            try:
+                start = float(seg.get("start") or 0.0)
+            except (TypeError, ValueError):
+                start = 0.0
+            try:
+                end = float(seg.get("end") or start)
+            except (TypeError, ValueError):
+                end = start
+            segments.append({"start": start, "end": end, "text": text})
+    else:
+        text = str(body.get("text") or "").strip()
+        if text:
+            segments.append({"start": 0.0, "end": 0.0, "text": text})
+    if not segments:
+        raise RuntimeError("ASR 转写结果为空")
+    return segments
+
+
+def transcribe_media(filename: str, data: bytes) -> list[dict]:
+    """音视频转写并切片：返回 [{"text", "timestamp", "frame_pos"}]，来源可回到第几秒。"""
+    validate_media_file(data, filename)
+    segments = _transcribe_with_asr(data, filename)
+
+    chunks: list[dict] = []
+    buffer_texts: list[str] = []
+    buffer_len = 0
+    buffer_start: float | None = None
+    for segment in segments:
+        text = segment["text"].strip()
+        if not text:
+            continue
+        if buffer_start is None:
+            buffer_start = segment["start"]
+        if buffer_len and buffer_len + len(text) > CHUNK_SIZE:
+            chunks.append({
+                "text": "\n".join(buffer_texts),
+                "timestamp": round(float(buffer_start or 0.0), 3),
+                "frame_pos": int(buffer_start or 0),
+            })
+            buffer_texts = []
+            buffer_len = 0
+            buffer_start = segment["start"]
+        buffer_texts.append(text)
+        buffer_len += len(text)
+    if buffer_texts:
+        chunks.append({
+            "text": "\n".join(buffer_texts),
+            "timestamp": round(float(buffer_start or 0.0), 3),
+            "frame_pos": int(buffer_start or 0),
+        })
+    if not chunks:
+        raise RuntimeError("音视频转写结果为空")
+    return chunks
 
 
 def _parse_pdf_with_glm_ocr(data: bytes) -> str:
@@ -125,6 +283,13 @@ def parse_document(filename: str, data: bytes) -> str:
             except UnicodeDecodeError:
                 continue
         return data.decode("utf-8", errors="ignore")
+    if ext in IMAGE_EXTS:
+        # 图片：直接 OCR 提取文字（原图由上传流程存 MinIO 以便预览）
+        _validate_image_resolution(data)
+        print("图片文件触发智谱 OCR 提字...")
+        return _parse_with_glm_ocr(data, ext)
+    if ext in AUDIO_VIDEO_EXTS:
+        raise ValueError("音视频文件请通过转写流程处理")
 
     result = markitdown.convert_stream(io.BytesIO(data), file_extension=ext)
     text = getattr(result, "text_content", None) or getattr(result, "markdown", None) or ""
@@ -138,9 +303,6 @@ def parse_document(filename: str, data: bytes) -> str:
             return _parse_pdf_with_glm_ocr(data)
         except Exception as exc:
             raise RuntimeError(f"扫描件 PDF OCR 失败: {exc}")
-    if ext in {".png", ".jpg", ".jpeg"}:
-        print("检测到疑似扫描件，触发智谱 OCR 降级...")
-        return _parse_with_glm_ocr(data, ext)
     return text
 
 

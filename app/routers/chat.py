@@ -517,8 +517,13 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
             "chunk_index": payload.get("chunk_index"),
             "chapter": chapter,
             "page": page,
+            "timestamp": payload.get("timestamp"),
+            "frame_pos": payload.get("frame_pos"),
             "score": hit.get("score"),
             "text": text,
+            "source_type": payload.get("source_type") or "upload",
+            "source_url": payload.get("source_url"),
+            "source_path": payload.get("source_path"),
         }
         base_sources.append(source)
         recalled_chunks.append({

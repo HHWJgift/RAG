@@ -19,7 +19,8 @@ def _get_current_document(department_id: int, filename: str) -> dict | None:
     try:
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cursor:
             cursor.execute(
-                "SELECT id, filename, size, chunk_count, version, checksum, is_current, superseded_by "
+                "SELECT id, filename, size, chunk_count, version, checksum, is_current, superseded_by, "
+                "source_type, source_url, source_path "
                 "FROM documents "
                 "WHERE department_id = %s AND filename = %s AND is_current = TRUE "
                 "ORDER BY version DESC LIMIT 1",
