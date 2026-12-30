@@ -36,15 +36,24 @@ export function usePreview(showToast = () => {}) {
       const name = String(doc?.name || '')
       const isDocx = /\.docx$/i.test(name)
       if (isDocx) {
-        // docx 是 zip 压缩包，按纯文本读会乱码；改由后端解析成正文后在线展示
+        // docx 是 zip 压缩包，按纯文本读会乱码；改由后端解析成 text/plain 正文后在线展示
         const res = USE_MOCK
           ? await mock.getDocumentPreview(doc.id)
           : await api.getDocumentPreview(doc.id)
-        previewContent.value = res?.text || '（该文档未解析出正文内容）'
+        previewContent.value = typeof res === 'string' ? res : '（该文档未解析出正文内容）'
       } else {
         const blob = USE_MOCK ? await mock.getDocument(doc.id) : await api.getDocument(doc.id)
         const type = String(blob?.type || '')
-        if (type.includes('pdf') || type.startsWith('image/')) {
+        const ext = name.split('.').pop().toLowerCase()
+        const isMedia =
+          ['jpg', 'jpeg', 'png', 'webp', 'mp4', 'mov', 'mp3', 'wav', 'm4a'].includes(ext)
+        if (
+          isMedia ||
+          type.includes('pdf') ||
+          type.startsWith('image/') ||
+          type.startsWith('video/') ||
+          type.startsWith('audio/')
+        ) {
           previewUrl.value = URL.createObjectURL(blob)
         } else {
           previewContent.value = typeof blob?.text === 'function' ? await blob.text() : String(blob || '')

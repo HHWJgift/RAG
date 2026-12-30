@@ -21,6 +21,7 @@ const router = useRouter()
 
 const items = [
   { path: '/admin/documents', label: '文档管理' },
+  { path: '/admin/sources', label: '数据源' },
   { path: '/admin/retrieval', label: '测试提问看召回' },
   { path: '/admin/users', label: '权限设置' },
   { path: '/admin/graph', label: '知识图谱' },

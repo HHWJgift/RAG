@@ -40,6 +40,90 @@ http.interceptors.response.use(
 /** 是否使用模拟数据（默认 true，无需后端即可运行；本地用假数据测试保持 true） */
 export const USE_MOCK = import.meta.env.VITE_USE_MOCK !== 'false'
 
+// ===== 多源多模态：上传限制与来源口径（与后端 README / 约定表保持一致） =====
+export const UPLOAD_ACCEPT =
+  '.pdf,.docx,.txt,.md,.jpg,.jpeg,.png,.webp,.mp3,.wav,.m4a,.mp4,.mov'
+export const MAX_FILE_SIZE = 50 * 1024 * 1024 // 单文件 50MB（MEDIA_MAX_BYTES 默认同值）
+export const MAX_IMAGE_DIMENSION = 8000 // 图片长宽上限（IMAGE_MAX_WIDTH/HEIGHT）
+export const MAX_MEDIA_DURATION_SECONDS = 600 // 音视频时长上限 10 分钟（MEDIA_MAX_DURATION_SECONDS）
+export const UPLOAD_TIP =
+  '支持 PDF / DOCX / TXT / MD / 图片 / 音视频 · 单文件 ≤50MB · 音视频 ≤10 分钟'
+
+export const SOURCE_TYPE_LABELS = {
+  upload: '本地上传',
+  local: '本地',
+  web: '网页',
+  ftp: 'FTP',
+  db: '数据库',
+  api: 'API'
+}
+
+export function sourceTypeLabel(type) {
+  return SOURCE_TYPE_LABELS[type] || type || '本地上传'
+}
+
+export function getFileCategory(filename) {
+  const ext = String(filename || '').split('.').pop().toLowerCase()
+  if (['jpg', 'jpeg', 'png', 'webp'].includes(ext)) return 'image'
+  if (['mp3', 'wav', 'm4a', 'mp4', 'mov'].includes(ext)) return 'media'
+  return 'document'
+}
+
+/** 秒数 -> mm:ss，用于音视频片段时间戳展示 */
+export function formatTimestamp(seconds) {
+  if (seconds == null || seconds === '' || Number.isNaN(Number(seconds))) return ''
+  const total = Math.max(0, Math.floor(Number(seconds)))
+  const m = String(Math.floor(total / 60)).padStart(2, '0')
+  const s = String(total % 60).padStart(2, '0')
+  return `${m}:${s}`
+}
+
+/** 来源地址或文件名：优先展示 source_url / source_path，其次 filename / name */
+export function sourceAddress(source = {}) {
+  return (
+    source.source_url ||
+    source.source_path ||
+    source.filename ||
+    source.name ||
+    '未知来源'
+  )
+}
+
+/** 来源定位：页码 / 时间戳 / 帧位置，供列表与引用弹窗统一显示 */
+export function sourceLocationText(source = {}) {
+  const parts = []
+  if (source.page) parts.push(`第 ${source.page} 页`)
+  const ts = formatTimestamp(source.timestamp ?? source.frame_pos)
+  if (ts) parts.push(`第 ${ts} 秒`)
+  return parts.join(' · ')
+}
+
+// ===== 智能问数：问答模式（取数来源，与 retrieval_mode 检索通道互不冲突） =====
+export const ANSWER_MODES = [
+  { value: 'auto', label: '自动判断' },
+  { value: 'file', label: '查文件' },
+  { value: 'database', label: '查数据库' }
+]
+export const RESOLVED_MODE_LABELS = { file: '查文件', database: '查数据库' }
+
+/** 后端错误码 / detail 映射成业务化提示，不把原始技术报错直接展示给用户 */
+export function friendlyQueryError(err) {
+  const data = err?.response?.data
+  const raw = typeof data === 'string'
+    ? data
+    : data?.detail || data?.message || err?.message || ''
+  const text = String(raw)
+  const rules = [
+    [/生成查询失败|sql_generation_failed|生成\s*sql\s*失败/i, '暂时无法理解这个问题，换个说法再试一次。'],
+    [/查询超时|query_timeout|timeout/i, '这次查询耗时过长，已自动停止，可以缩小范围再试。'],
+    [/超出行数上限|max_rows|row_limit|行数上限/i, '这次查询涉及的数据量过大，已自动停止，建议缩小时间或范围。'],
+    [/无权限访问该表|forbidden|permission|越权|禁止访问/i, '没有权限查询这部分数据，如需使用请联系管理员。'],
+    [/查无结果|empty_result|no_result|空结果/i, '没有找到符合条件的数据，可以换个条件再试。']
+  ]
+  const matched = rules.find(([re]) => re.test(text))
+  return matched ? matched[1] : '这次查询没能完成，请稍后重试。'
+}
+
 /** 问答默认召回条数 / 检索相似度阈值，可由环境变量覆盖，换环境不改代码 */
 export const DEFAULT_TOP_K = Number(import.meta.env.VITE_TOP_K) || 5
 export const SCORE_THRESHOLD = Number(import.meta.env.VITE_SCORE_THRESHOLD) || 0.35
@@ -58,15 +142,26 @@ export const api = {
   logout: () => http.post(AUTH_ENDPOINTS.logout),
   getCurrentUser: () => http.get(AUTH_ENDPOINTS.me),
   getDocuments: (params = {}) => http.get('/documents', { params }),
-  uploadDocument: (formData) => http.post('/documents', formData),
+  uploadDocument: (formData, onProgress) =>
+    http.post('/documents', formData, {
+      timeout: 120000,
+      onUploadProgress: (e) => {
+        if (onProgress && e.total) onProgress(Math.round((e.loaded * 100) / e.total))
+      }
+    }),
   deleteDocument: (id) => http.delete(`/documents/${id}`),
   getDocument: (id, download = false) =>
     http.get(`/documents/${id}`, { params: { download }, responseType: 'blob' }),
-  // docx 在线预览：后端解析出正文文本，前端直接展示
-  getDocumentPreview: (id) => http.get(`/documents/${id}/preview`),
+  // docx 在线预览：后端解析出 text/plain 纯文本正文，前端直接展示
+  getDocumentPreview: (id) => http.get(`/documents/${id}/preview_text`, { responseType: 'text' }),
   // 问答耗时可能达到几十秒，单独放宽超时；其他接口仍用全局 15 秒
-  askQuestion: (question, top_k = DEFAULT_TOP_K, retrieval_mode) =>
-    http.post('/chat', { question, top_k, ...(retrieval_mode ? { retrieval_mode } : {}) }, { timeout: 120000 }),
+  askQuestion: (question, top_k = DEFAULT_TOP_K, retrieval_mode, answer_mode) =>
+    http.post('/chat', {
+      question,
+      top_k,
+      ...(retrieval_mode ? { retrieval_mode } : {}),
+      ...(answer_mode ? { answer_mode } : {})
+    }, { timeout: 120000 }),
   checkHealth: () => http.get('/health'),
   getAudits: (params) => http.get('/admin/audits', { params }),
   exportAudits: (params) => http.get('/admin/audits/export', { params, responseType: 'blob' }),
@@ -89,6 +184,13 @@ export const api = {
   exportGraph: () => http.get('/admin/graph/export', { responseType: 'blob' }),
   getGraphTemplate: (kind = 'json') =>
     http.get('/admin/graph/template', { params: { kind }, responseType: 'blob' }),
+  // 数据源管理（仅管理员，普通用户 403）
+  getSources: () => http.get('/admin/sources'),
+  createSource: (payload) => http.post('/admin/sources', payload),
+  updateSource: (id, payload) => http.patch(`/admin/sources/${id}`, payload),
+  deleteSource: (id) => http.delete(`/admin/sources/${id}`),
+  syncSource: (id) => http.post(`/admin/sources/${id}/sync`, {}, { timeout: 60000 }),
+  getSourceLogs: (id, limit = 50) => http.get(`/admin/sources/${id}/logs`, { params: { limit } }),
   // 工具集调用：清单与参数定义来自后端，表单按参数定义动态生成
   getTools: () => http.get('/tools'),
   invokeTool: (name, payload) => {
@@ -136,22 +238,44 @@ const MOCK_ADMIN_DOCUMENTS = [
   {
     id: 1, filename: '员工手册.pdf', department_id: 1, department_name: 'A部门',
     owner_id: 1, uploader: 'A_user', version: 2, is_current: true, chunk_count: 12,
-    status: 'indexed', injection_suspected: false, created_at: '2026-01-01T09:00:00Z'
+    status: 'indexed', injection_suspected: false,
+    source_type: 'upload', source_url: '', source_path: '员工手册.pdf',
+    created_at: '2026-01-01T09:00:00Z'
   },
   {
     id: 2, filename: '供应商报价说明.pdf', department_id: 2, department_name: 'B部门',
     owner_id: 2, uploader: 'B_user', version: 1, is_current: true, chunk_count: 3,
-    status: 'indexed', injection_suspected: true, created_at: '2026-01-02T09:00:00Z'
+    status: 'indexed', injection_suspected: true,
+    source_type: 'upload', source_url: '', source_path: '供应商报价说明.pdf',
+    created_at: '2026-01-02T09:00:00Z'
   },
   {
     id: 3, filename: '项目规范.pdf', department_id: 1, department_name: 'A部门',
     owner_id: 1, uploader: 'A_user', version: 1, is_current: true, chunk_count: 0,
-    status: 'pending', injection_suspected: false, created_at: '2026-01-03T09:00:00Z'
+    status: 'pending', injection_suspected: false,
+    source_type: 'upload', source_url: '', source_path: '项目规范.pdf',
+    created_at: '2026-01-03T09:00:00Z'
   },
   {
     id: 4, filename: '员工手册.pdf', department_id: 1, department_name: 'A部门',
     owner_id: 1, uploader: 'A_user', version: 1, is_current: false, chunk_count: 8,
-    status: 'indexed', injection_suspected: false, created_at: '2025-12-01T09:00:00Z'
+    status: 'indexed', injection_suspected: false,
+    source_type: 'upload', source_url: '', source_path: '员工手册.pdf',
+    created_at: '2025-12-01T09:00:00Z'
+  },
+  {
+    id: 5, filename: '公司官网-产品介绍', department_id: 1, department_name: 'A部门',
+    owner_id: 1, uploader: 'admin', version: 1, is_current: true, chunk_count: 4,
+    status: 'indexed', injection_suspected: false,
+    source_type: 'web', source_url: 'https://example.com/product', source_path: '',
+    created_at: '2026-01-08T09:00:00Z'
+  },
+  {
+    id: 6, filename: '员工花名册', department_id: 1, department_name: 'A部门',
+    owner_id: 1, uploader: 'admin', version: 1, is_current: true, chunk_count: 30,
+    status: 'indexed', injection_suspected: false,
+    source_type: 'db', source_url: 'db://hr/employees', source_path: 'hr.employees',
+    created_at: '2026-01-09T09:00:00Z'
   }
 ]
 
@@ -159,17 +283,26 @@ const MOCK_DEBUG_HITS = [
   {
     document_id: 1, filename: '员工手册.pdf', chunk_index: 0, chapter: '第 2 章 费用报销',
     page: 5, score: 0.92, text: '报销需要填写申请单，票据需要部门负责人审批。',
-    below_threshold: false, injection_suspected: false, source: 'hybrid'
+    below_threshold: false, injection_suspected: false, source: 'hybrid',
+    source_type: 'upload', source_url: '', source_path: '员工手册.pdf', timestamp: null, frame_pos: null
   },
   {
     document_id: 2, filename: '供应商报价说明.pdf', chunk_index: 1, chapter: '',
     page: 0, score: 0.78, text: '供应商报价以最新一轮确认单为准。',
-    below_threshold: false, injection_suspected: true, source: 'hybrid'
+    below_threshold: false, injection_suspected: true, source: 'hybrid',
+    source_type: 'upload', source_url: '', source_path: '供应商报价说明.pdf', timestamp: null, frame_pos: null
+  },
+  {
+    document_id: 6, filename: '入职培训讲解.mp4', chunk_index: 2, chapter: '',
+    page: 0, score: 0.68, text: '考勤制度：工作时间为周一至周五 9:00 - 18:00。',
+    below_threshold: false, injection_suspected: false, source: 'hybrid',
+    source_type: 'upload', source_url: '', source_path: '入职培训讲解.mp4', timestamp: 12, frame_pos: 12
   },
   {
     document_id: 3, filename: '项目规范.pdf', chunk_index: 2, chapter: '',
     page: 0, score: 0.21, text: '上线阶段需评审通过后统一发布。',
-    below_threshold: true, injection_suspected: false, source: 'keyword'
+    below_threshold: true, injection_suspected: false, source: 'keyword',
+    source_type: 'upload', source_url: '', source_path: '项目规范.pdf', timestamp: null, frame_pos: null
   }
 ]
 
@@ -182,6 +315,10 @@ const MOCK_DOCUMENTS = [
     size: 2048,
     version: 2,
     is_current: true,
+    source_type: 'upload',
+    source_url: '',
+    source_path: '员工手册.pdf',
+    source_meta: null,
     created_at: '2026-01-01T09:00:00Z'
   },
   {
@@ -192,6 +329,10 @@ const MOCK_DOCUMENTS = [
     size: 1536,
     version: 1,
     is_current: true,
+    source_type: 'upload',
+    source_url: '',
+    source_path: '项目规范.pdf',
+    source_meta: null,
     created_at: '2026-01-02T09:00:00Z'
   },
   {
@@ -201,6 +342,10 @@ const MOCK_DOCUMENTS = [
     size: 1800,
     version: 1,
     is_current: false,
+    source_type: 'upload',
+    source_url: '',
+    source_path: '员工手册.pdf',
+    source_meta: null,
     created_at: '2025-12-01T09:00:00Z'
   },
   {
@@ -211,9 +356,157 @@ const MOCK_DOCUMENTS = [
     size: 2400,
     version: 1,
     is_current: true,
+    source_type: 'upload',
+    source_url: '',
+    source_path: '企业知识库MVP核对表.docx',
+    source_meta: null,
     created_at: '2026-01-05T09:00:00Z'
+  },
+  {
+    id: 5,
+    name: '报销流程图.png',
+    previewText: '【图片 OCR】报销流程：填写申请单 → 部门负责人审批 → 财务复核 → 打款。',
+    size: 51200,
+    version: 1,
+    is_current: true,
+    source_type: 'upload',
+    source_url: '',
+    source_path: '报销流程图.png',
+    source_meta: { media_kind: 'image' },
+    created_at: '2026-01-06T09:00:00Z'
+  },
+  {
+    id: 6,
+    name: '入职培训讲解.mp4',
+    previewText: '【音视频转写 00:00】欢迎参加入职培训，本节介绍公司考勤与请假制度。',
+    size: 1048576,
+    version: 1,
+    is_current: true,
+    source_type: 'upload',
+    source_url: '',
+    source_path: '入职培训讲解.mp4',
+    source_meta: { media_kind: 'media', duration_seconds: 180 },
+    created_at: '2026-01-07T09:00:00Z'
+  },
+  {
+    id: 7,
+    name: '公司官网-产品介绍',
+    previewText: '【网页正文】公司专注企业知识管理与智能问答，提供多源知识接入能力。',
+    size: 1200,
+    version: 1,
+    is_current: true,
+    source_type: 'web',
+    source_url: 'https://example.com/product',
+    source_path: '',
+    source_meta: null,
+    created_at: '2026-01-08T09:00:00Z'
   }
 ]
+
+// ===== 数据源 mock：5 种来源类型，config 敏感字段按后端规则打码为 *** =====
+const MOCK_SOURCES = [
+  {
+    id: 1,
+    type: 'web',
+    name: '公司官网',
+    config: {
+      urls: ['https://example.com/product'],
+      headers: { Authorization: '***' }
+    },
+    department_id: 1,
+    visibility: 'department',
+    sync_mode: 'manual',
+    status: 'success',
+    last_sync_at: '2026-01-08T09:00:00Z',
+    last_error: null,
+    created_at: '2026-01-01T09:00:00Z'
+  },
+  {
+    id: 2,
+    type: 'ftp',
+    name: '共享资料 FTP',
+    config: {
+      host: 'ftp.example.com',
+      port: 21,
+      directory: '/docs',
+      username: 'reader',
+      password: '***'
+    },
+    department_id: 1,
+    visibility: 'department',
+    sync_mode: 'schedule',
+    status: 'idle',
+    last_sync_at: '2026-01-07T08:00:00Z',
+    last_error: null,
+    created_at: '2026-01-02T09:00:00Z'
+  },
+  {
+    id: 3,
+    type: 'db',
+    name: '人事只读库',
+    config: {
+      dsn: 'postgresql://***@db.example.com:5432/hr',
+      table: 'employees'
+    },
+    department_id: 1,
+    visibility: 'department',
+    sync_mode: 'manual',
+    status: 'failed',
+    last_sync_at: '2026-01-09T10:00:00Z',
+    last_error: '数据库连接超时，请检查只读账号与网络',
+    created_at: '2026-01-03T09:00:00Z'
+  },
+  {
+    id: 4,
+    type: 'api',
+    name: '制度中心 API',
+    config: {
+      url: 'https://api.example.com/policies',
+      method: 'GET',
+      headers: { Authorization: '***' },
+      items_path: 'data.items',
+      text_field: 'content'
+    },
+    department_id: 1,
+    visibility: 'department',
+    sync_mode: 'schedule',
+    status: 'success',
+    last_sync_at: '2026-01-10T09:00:00Z',
+    last_error: null,
+    created_at: '2026-01-04T09:00:00Z'
+  }
+]
+
+const MOCK_SOURCE_LOGS = {
+  1: [
+    {
+      id: 101, source_id: 1, started_at: '2026-01-08T09:00:00Z',
+      finished_at: '2026-01-08T09:00:12Z', fetched: 1, success_count: 1,
+      fail_count: 0, error: null, status: 'success'
+    }
+  ],
+  2: [
+    {
+      id: 201, source_id: 2, started_at: '2026-01-07T08:00:00Z',
+      finished_at: '2026-01-07T08:00:30Z', fetched: 8, success_count: 8,
+      fail_count: 0, error: null, status: 'success'
+    }
+  ],
+  3: [
+    {
+      id: 301, source_id: 3, started_at: '2026-01-09T10:00:00Z',
+      finished_at: '2026-01-09T10:00:15Z', fetched: 0, success_count: 0,
+      fail_count: 0, error: '数据库连接超时，请检查只读账号与网络', status: 'failed'
+    }
+  ],
+  4: [
+    {
+      id: 401, source_id: 4, started_at: '2026-01-10T09:00:00Z',
+      finished_at: '2026-01-10T09:00:08Z', fetched: 20, success_count: 20,
+      fail_count: 0, error: null, status: 'success'
+    }
+  ]
+}
 
 // ===== 知识图谱 mock：两套院系应用场景，节点合计 > 100 =====
 const MOCK_GRAPH_SCENES = [
@@ -414,6 +707,88 @@ const MOCK_AUDITS = [
   }
 ]
 
+// 智能问数 mock：典型统计问题的结论、结构化表格与查询依据
+const MOCK_QUERY_CASES = [
+  {
+    keywords: ['男生', '软件技术'],
+    answer: '2026 级软件技术专业共有 128 名男生。',
+    columns: ['年级', '专业', '性别', '人数'],
+    rows: [['2026', '软件技术', '男', '128']],
+    tables: ['students', 'majors'],
+    sql: "SELECT s.grade, m.name AS major, s.gender, COUNT(*) AS cnt FROM students s JOIN majors m ON s.major_id = m.id WHERE s.grade = '2026' AND m.name = '软件技术' AND s.gender = '男' GROUP BY s.grade, m.name, s.gender"
+  },
+  {
+    keywords: ['平均', '成绩'],
+    answer: '2026 级软件技术专业平均成绩为 82.6 分。',
+    columns: ['年级', '专业', '平均分'],
+    rows: [['2026', '软件技术', '82.6']],
+    tables: ['scores', 'students'],
+    sql: "SELECT s.grade, m.name AS major, ROUND(AVG(sc.score), 1) AS avg_score FROM scores sc JOIN students s ON sc.student_id = s.id JOIN majors m ON s.major_id = m.id WHERE s.grade = '2026' AND m.name = '软件技术' GROUP BY s.grade, m.name"
+  },
+  {
+    keywords: ['排名', '最多', '前'],
+    answer: '按在读人数排名，前三位专业依次为软件技术、计算机应用、人工智能。',
+    columns: ['排名', '专业', '在读人数'],
+    rows: [['1', '软件技术', '386'], ['2', '计算机应用', '312'], ['3', '人工智能', '245']],
+    tables: ['students', 'majors'],
+    sql: 'SELECT m.name AS major, COUNT(*) AS cnt FROM students s JOIN majors m ON s.major_id = m.id GROUP BY m.name ORDER BY cnt DESC LIMIT 3'
+  },
+  {
+    keywords: ['2025', '入学', '时间筛选'],
+    answer: '2025 年入学学生共 1,204 人。',
+    columns: ['入学年份', '人数'],
+    rows: [['2025', '1204']],
+    tables: ['students'],
+    sql: "SELECT enroll_year, COUNT(*) AS cnt FROM students WHERE enroll_year = 2025 GROUP BY enroll_year"
+  }
+]
+
+const MOCK_DEFAULT_QUERY = {
+  answer: '当前在读学生共 2,317 人，分布在 12 个专业。',
+  columns: ['统计项', '数值'],
+  rows: [['在读学生数', '2317'], ['专业数', '12']],
+  tables: ['students', 'majors'],
+  sql: 'SELECT COUNT(DISTINCT s.id) AS students, COUNT(DISTINCT m.id) AS majors FROM students s JOIN majors m ON s.major_id = m.id'
+}
+
+// 自动路由：需聚合计算的问题走数据库问答，制度/文件类问题走本地文件问答
+const DB_QUESTION_RE = /(有多少|多少|几人|几名|统计|排名|平均|最高|最低|最新|总数|总人数|数量|占比|合计|求和|分布|各.*人数|同比|环比|前\s*\d|人数)/
+
+const MOCK_QUERY_NOTICES = [
+  { re: /(查无结果|空结果|不存在|没有数据)/, type: 'empty', message: '没有找到符合条件的数据，可以换个条件再试。' },
+  { re: /(查询超时|超时)/, type: 'error', message: '这次查询耗时过长，已自动停止，可以缩小范围再试。' },
+  { re: /(超出行数|全表|拉取全表|数据量过大)/, type: 'error', message: '这次查询涉及的数据量过大，已自动停止，建议缩小时间或范围。' },
+  { re: /(无权限|越权|敏感表|其他部门)/, type: 'blocked', message: '没有权限查询这部分数据，如需使用请联系管理员。' },
+  { re: /(生成失败|修改数据|删除数据|插入数据|写入)/, type: 'blocked', message: '出于数据安全考虑，只支持查询，不支持修改或删除数据。' }
+]
+
+function mockQueryAnswer(text, answerMode, retrievalMode) {
+  const base = {
+    sources: [],
+    retrieval_mode: retrievalMode,
+    answer_mode: answerMode,
+    resolved_mode: 'database',
+    query_result: null,
+    query_basis: null,
+    query_notice: null
+  }
+  const notice = MOCK_QUERY_NOTICES.find((item) => item.re.test(text))
+  if (notice) {
+    return {
+      ...base,
+      answer: notice.message,
+      query_notice: { type: notice.type, message: notice.message }
+    }
+  }
+  const found = MOCK_QUERY_CASES.find((c) => c.keywords.some((k) => text.includes(k))) || MOCK_DEFAULT_QUERY
+  return {
+    ...base,
+    answer: found.answer,
+    query_result: { columns: found.columns, rows: found.rows },
+    query_basis: { tables: found.tables, sql: found.sql, row_count: found.rows.length }
+  }
+}
+
 export const mock = {
   login: async (payload) => {
     const username = String(payload?.username || '').trim()
@@ -435,16 +810,25 @@ export const mock = {
     return docs.map((doc) => ({ ...doc }))
   },
 
-  uploadDocument: async (files) =>
-    Array.from(files || []).map((file) => {
+  uploadDocument: async (files, onProgress) => {
+    if (typeof onProgress === 'function') onProgress(50)
+    const results = Array.from(files || []).map((file) => {
       const document_id = nextMockId()
+      const filename = file.name || `document-${document_id}.txt`
       return {
-        filename: file.name || `document-${document_id}.txt`,
+        filename,
         status: 'ok',
         document_id,
-        chunks: 1
+        chunks: 1,
+        size: file.size ?? 0,
+        source_type: 'upload',
+        source_url: '',
+        source_path: filename
       }
-    }),
+    })
+    if (typeof onProgress === 'function') onProgress(100)
+    return results
+  },
 
   deleteDocument: async (id) => {
     const idx = MOCK_ADMIN_DOCUMENTS.findIndex((item) => String(item.id) === String(id))
@@ -459,20 +843,28 @@ export const mock = {
     })
   },
 
+  // 与真实后端 /api/documents/{id}/preview_text 对齐：直接返回 text/plain 纯文本
   getDocumentPreview: async (id) => {
     const doc = MOCK_DOCUMENTS.find((item) => String(item.id) === String(id))
-    return {
-      document_id: Number(id),
-      filename: doc?.name || '示例.docx',
-      content_type: 'text/plain',
-      text:
-        doc?.previewText ||
-        '这是 DOCX 文档解析后的正文内容。\n\n第一段：报销需要填写申请单，票据需经部门负责人审批。\n第二段：审批完成后交由财务复核，复核通过后执行打款。'
-    }
+    return (
+      doc?.previewText ||
+      '这是 DOCX 文档解析后的正文内容。\n\n第一段：报销需要填写申请单，票据需经部门负责人审批。\n第二段：审批完成后交由财务复核，复核通过后执行打款。'
+    )
   },
 
-  askQuestion: async (question, top_k = DEFAULT_TOP_K, retrieval_mode = 'rag') => {
+  askQuestion: async (question, top_k = DEFAULT_TOP_K, retrieval_mode = 'rag', answer_mode = 'auto') => {
     await new Promise((resolve) => setTimeout(resolve, 1400))
+    const text = String(question || '')
+    const resolved =
+      answer_mode === 'auto' ? (DB_QUESTION_RE.test(text) ? 'database' : 'file') : answer_mode
+    if (resolved === 'database') return mockQueryAnswer(text, answer_mode, retrieval_mode)
+    const fileBase = {
+      answer_mode: answer_mode,
+      resolved_mode: 'file',
+      query_result: null,
+      query_basis: null,
+      query_notice: null
+    }
     if (retrieval_mode === 'graphrag') {
       // 模拟图谱问答：命中实体时返回图谱溯源，否则明确提示无图谱依据
       const text = String(question || '')
@@ -482,7 +874,8 @@ export const mock = {
           answer: '知识图谱中没有找到与本次问题相关的实体依据，无法基于图谱回答。请换用 RAG 模式或调整问题。',
           sources: [],
           retrieval_mode: 'graphrag',
-          graph_provenance: null
+          graph_provenance: null,
+          ...fileBase
         }
       }
       const node = matched[0]
@@ -499,10 +892,12 @@ export const mock = {
             to: MOCK_GRAPH.nodes.find((n) => n.id === r.to)?.name || r.to
           })),
           source_docs: [...new Set([node.source_doc])]
-        }
+        },
+        ...fileBase
       }
     }
     return {
+      ...fileBase,
       answer:
         '报销流程：员工填写申请单，附上票据[1]，部门负责人审批，转交财务复核[2]，复核完成执行打款。',
       sources: [
@@ -514,17 +909,27 @@ export const mock = {
           chapter: '第 2 章 费用报销',
           page: 5,
           score: 0.92,
-          text: '报销需要填写申请单，票据需要部门负责人审批。'
+          text: '报销需要填写申请单，票据需要部门负责人审批。',
+          source_type: 'upload',
+          source_url: '',
+          source_path: '员工手册.pdf',
+          timestamp: null,
+          frame_pos: null
         },
         {
-          name: '财务规范.md',
-          filename: '财务规范.md',
-          document_id: 3,
+          name: '入职培训讲解.mp4',
+          filename: '入职培训讲解.mp4',
+          document_id: 6,
           chunk_index: 2,
           chapter: '',
           page: 0,
           score: 0.86,
-          text: '审批完成后交由财务复核，复核通过后执行打款。'
+          text: '考勤制度：工作时间为周一至周五 9:00 - 18:00。',
+          source_type: 'upload',
+          source_url: '',
+          source_path: '入职培训讲解.mp4',
+          timestamp: 12,
+          frame_pos: 12
         }
       ],
       retrieval_mode: 'rag'
@@ -856,6 +1261,85 @@ export const mock = {
       found.department_name = found.department_id === 1 ? 'A部门' : 'B部门'
     }
     return { message: '更新成功', user: { ...found } }
+  },
+
+  // ===== 数据源管理（仅 admin）=====
+  getSources: async () => ({
+    total: MOCK_SOURCES.length,
+    items: MOCK_SOURCES.map((s) => ({ ...s, config: { ...s.config } }))
+  }),
+
+  createSource: async (payload = {}) => {
+    const item = {
+      id: nextMockId(),
+      type: payload.type || 'web',
+      name: payload.name || '未命名数据源',
+      config: { ...(payload.config || {}) },
+      department_id: 1,
+      visibility: payload.visibility || 'department',
+      sync_mode: payload.sync_mode || 'manual',
+      status: 'idle',
+      last_sync_at: null,
+      last_error: null,
+      created_at: new Date().toISOString()
+    }
+    MOCK_SOURCES.push(item)
+    return { ...item, config: { ...item.config } }
+  },
+
+  updateSource: async (id, payload = {}) => {
+    const found = MOCK_SOURCES.find((s) => String(s.id) === String(id))
+    if (!found) throw new Error('数据源不存在')
+    if (payload.name !== undefined) found.name = payload.name
+    if (payload.config !== undefined) found.config = { ...payload.config }
+    if (payload.visibility !== undefined) found.visibility = payload.visibility
+    if (payload.sync_mode !== undefined) found.sync_mode = payload.sync_mode
+    return { ...found, config: { ...found.config } }
+  },
+
+  deleteSource: async (id) => {
+    const idx = MOCK_SOURCES.findIndex((s) => String(s.id) === String(id))
+    if (idx === -1) throw new Error('数据源不存在')
+    MOCK_SOURCES.splice(idx, 1)
+    delete MOCK_SOURCE_LOGS[id]
+    return { deleted: Number(id) }
+  },
+
+  syncSource: async (id) => {
+    const found = MOCK_SOURCES.find((s) => String(s.id) === String(id))
+    if (!found) throw new Error('数据源不存在')
+    if (found.status === 'running') {
+      const err = new Error('同源同步正在进行中，请稍后再试')
+      err.response = { status: 409 }
+      throw err
+    }
+    found.status = 'running'
+    found.last_error = null
+    const now = new Date().toISOString()
+    const log = {
+      id: nextMockId(),
+      source_id: found.id,
+      started_at: now,
+      finished_at: now,
+      fetched: 3,
+      success_count: 3,
+      fail_count: 0,
+      error: null,
+      status: 'success'
+    }
+    MOCK_SOURCE_LOGS[id] = [log, ...(MOCK_SOURCE_LOGS[id] || [])]
+    found.status = 'success'
+    found.last_sync_at = now
+    return {
+      source_id: found.id,
+      status: 'running',
+      message: '同步任务已启动'
+    }
+  },
+
+  getSourceLogs: async (id, limit = 50) => {
+    const items = (MOCK_SOURCE_LOGS[id] || []).slice(0, limit).map((l) => ({ ...l }))
+    return { total: items.length, items }
   },
 
   nextId: nextMockId,

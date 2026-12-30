@@ -29,6 +29,16 @@
         <input type="checkbox" :checked="showHistory" @change="toggleHistory" /> 历史版本
       </label>
     </div>
+    <div class="source-filter">
+      <select v-model="sourceTypeFilter" aria-label="按来源类型筛选">
+        <option value="">全部来源</option>
+        <option value="upload">本地上传</option>
+        <option value="web">网页</option>
+        <option value="ftp">FTP</option>
+        <option value="db">数据库</option>
+        <option value="api">API</option>
+      </select>
+    </div>
     <div v-if="appliedSearchKey.trim()" class="search-status">
       <span>搜索：{{ appliedSearchKey.trim() }}</span>
       <button
@@ -62,8 +72,9 @@
               @keydown.enter="openPreview(doc)"
               @keydown.space.prevent="openPreview(doc)"
             >
-              <span class="doc-icon">📄</span>
+              <span class="doc-icon">{{ docIcon(doc) }}</span>
               <span class="doc-name-text">{{ doc.name }}</span>
+              <span class="source-badge" :title="sourceTypeLabel(doc.source_type)">{{ sourceTypeLabel(doc.source_type) }}</span>
               <span v-if="doc.is_current === false" class="old-badge">旧版 v{{ doc.version }}</span>
             </div>
             <div class="doc-op">
@@ -110,15 +121,19 @@
         <span class="upload-icon">＋</span>
         <span>上传文件</span>
       </button>
+      <div v-if="uploading" class="upload-progress" role="status">
+        <div class="upload-progress-bar" :style="{ width: uploadProgress + '%' }"></div>
+        <span>上传中 {{ uploadProgress }}%</span>
+      </div>
       <input
         ref="fileInput"
         type="file"
         hidden
         multiple
-        accept=".pdf,.txt,.md,.docx"
+        :accept="UPLOAD_ACCEPT"
         @change="handleFileSelect($event)"
       />
-      <span class="tip">支持 PDF / TXT / MD / DOCX · ≤50MB</span>
+      <span class="tip">{{ UPLOAD_TIP }}</span>
     </div>
 
     <div class="sidebar-user">
@@ -142,6 +157,7 @@
         <div class="dropdown-backdrop" @click="closeUserMenu"></div>
         <div class="user-dropdown" role="menu">
           <template v-if="isAdmin">
+            <div class="dropdown-item" role="menuitem" tabindex="0" @click="goAdmin('sources')" @keydown.enter="goAdmin('sources')">🔌 数据源</div>
             <div class="dropdown-item" role="menuitem" tabindex="0" @click="goAdmin('audits')" @keydown.enter="goAdmin('audits')">📋 审计管理</div>
             <div class="dropdown-item" role="menuitem" tabindex="0" @click="goAdmin('graph')" @keydown.enter="goAdmin('graph')">🕸 知识图谱</div>
             <div class="dropdown-item" role="menuitem" tabindex="0" @click="goAdmin('documents')" @keydown.enter="goAdmin('documents')">🛠 管理后台</div>
@@ -160,6 +176,12 @@
 import { useRouter } from 'vue-router'
 import { useKnowledge } from '../composables/useKnowledgeBase'
 import { useAuth } from '../composables/useAuth'
+import {
+  UPLOAD_ACCEPT,
+  UPLOAD_TIP,
+  getFileCategory,
+  sourceTypeLabel
+} from '../api/knowledge'
 
 const router = useRouter()
 const { logout, user, isAdmin } = useAuth()
@@ -171,6 +193,7 @@ const {
   fileInput,
   filterDocList,
   appliedSearchKey,
+  sourceTypeFilter,
   closeSearch,
   docLoading,
   docError,
@@ -183,16 +206,26 @@ const {
   confirmDelete,
   triggerUpload,
   handleFileSelect,
+  uploading,
+  uploadProgress,
   userMenuVisible,
   openUserMenu,
   closeUserMenu,
   onUserMenuAction
 } = useKnowledge()
 
+function docIcon(doc) {
+  const category = getFileCategory(doc?.name || doc?.source_path)
+  if (category === 'image') return '🖼'
+  if (category === 'media') return '🎬'
+  return '📄'
+}
+
 const ADMIN_ROUTES = {
   audits: '/admin/audits',
   graph: '/admin/graph',
-  documents: '/admin/documents'
+  documents: '/admin/documents',
+  sources: '/admin/sources'
 }
 
 function goAdmin(section) {
@@ -576,6 +609,54 @@ async function handleLogout() {
   font-size: 19px;
   line-height: 1;
 }
+.upload-progress {
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: #eff6ff;
+  color: #2563eb;
+  font-size: 12px;
+  text-align: center;
+  position: relative;
+  overflow: hidden;
+}
+.upload-progress-bar {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: rgba(37, 99, 235, 0.16);
+  transition: width 0.15s;
+}
+.upload-progress span {
+  position: relative;
+}
+.source-filter {
+  margin: 0 8px 8px;
+}
+.source-filter select {
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  font-size: 12px;
+  color: #475569;
+  background: #fff;
+  outline: none;
+  cursor: pointer;
+}
+.source-filter select:focus {
+  border-color: #2563eb;
+}
+.source-badge {
+  flex-shrink: 0;
+  font-size: 10px;
+  line-height: 1;
+  padding: 3px 5px;
+  border-radius: 5px;
+  color: #1d4ed8;
+  background: #eff6ff;
+}
 .tip {
   display: block;
   text-align: center;
@@ -597,6 +678,8 @@ async function handleLogout() {
   .nav-item span:not(.nav-icon),
   .doc-list-title,
   .search-status,
+  .source-filter,
+  .source-badge,
   .doc-name-text,
   .doc-op,
   .user-meta,
