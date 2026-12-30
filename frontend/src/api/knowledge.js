@@ -62,8 +62,8 @@ export const api = {
   deleteDocument: (id) => http.delete(`/documents/${id}`),
   getDocument: (id, download = false) =>
     http.get(`/documents/${id}`, { params: { download }, responseType: 'blob' }),
-  // docx 在线预览：后端解析出正文文本，前端直接展示
-  getDocumentPreview: (id) => http.get(`/documents/${id}/preview`),
+  // docx 在线预览：后端解析出 text/plain 纯文本正文，前端直接展示
+  getDocumentPreview: (id) => http.get(`/documents/${id}/preview_text`, { responseType: 'text' }),
   // 问答耗时可能达到几十秒，单独放宽超时；其他接口仍用全局 15 秒
   askQuestion: (question, top_k = DEFAULT_TOP_K, retrieval_mode) =>
     http.post('/chat', { question, top_k, ...(retrieval_mode ? { retrieval_mode } : {}) }, { timeout: 120000 }),
@@ -459,16 +459,13 @@ export const mock = {
     })
   },
 
+  // 与真实后端 /api/documents/{id}/preview_text 对齐：直接返回 text/plain 纯文本
   getDocumentPreview: async (id) => {
     const doc = MOCK_DOCUMENTS.find((item) => String(item.id) === String(id))
-    return {
-      document_id: Number(id),
-      filename: doc?.name || '示例.docx',
-      content_type: 'text/plain',
-      text:
-        doc?.previewText ||
-        '这是 DOCX 文档解析后的正文内容。\n\n第一段：报销需要填写申请单，票据需经部门负责人审批。\n第二段：审批完成后交由财务复核，复核通过后执行打款。'
-    }
+    return (
+      doc?.previewText ||
+      '这是 DOCX 文档解析后的正文内容。\n\n第一段：报销需要填写申请单，票据需经部门负责人审批。\n第二段：审批完成后交由财务复核，复核通过后执行打款。'
+    )
   },
 
   askQuestion: async (question, top_k = DEFAULT_TOP_K, retrieval_mode = 'rag') => {
