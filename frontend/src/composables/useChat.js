@@ -4,6 +4,7 @@ import {
   mock,
   USE_MOCK,
   formatTimestamp,
+  friendlyQueryError,
   sourceTypeLabel
 } from '../api/knowledge'
 import { authStore } from './useAuth'
@@ -40,8 +41,10 @@ export function useChat({ nextId, showToast }) {
   const questionText = ref('')
   const isWaiting = ref(false)
   const requestFailed = ref(false)
-  // 检索模式：rag / graphrag，默认 rag 保持现状
+  // 检索模式：rag / graphrag，默认 rag 保持现状（检索通道维度）
   const retrievalMode = ref('rag')
+  // 问答模式：auto / file / database，默认自动判断（取数来源维度，与检索模式独立）
+  const answerMode = ref('auto')
   // 引用弹窗状态（提前声明，供账号切换时重置）
   const activeCitation = ref(null)
 
@@ -156,20 +159,26 @@ export function useChat({ nextId, showToast }) {
     try {
       // mock 模式与真实后端走同一套逻辑，仅数据来源不同
       const res = USE_MOCK
-        ? await mock.askQuestion(question, undefined, retrievalMode.value)
-        : await api.askQuestion(question, undefined, retrievalMode.value)
+        ? await mock.askQuestion(question, undefined, retrievalMode.value, answerMode.value)
+        : await api.askQuestion(question, undefined, retrievalMode.value, answerMode.value)
       messages.value.push({
         id: nextId(),
         role: 'assistant',
         content: res.answer,
         sources: res.sources || [],
         retrieval_mode: res.retrieval_mode || retrievalMode.value,
-        graph_provenance: res.graph_provenance || null
+        graph_provenance: res.graph_provenance || null,
+        answer_mode: res.answer_mode || answerMode.value,
+        resolved_mode: res.resolved_mode || 'file',
+        query_result: res.query_result || null,
+        query_basis: res.query_basis || null,
+        query_notice: res.query_notice || null
       })
     } catch (err) {
       console.error(err)
       requestFailed.value = true
-      showToast(extractError(err, '回答失败，请重试'))
+      // 数据库问答的 5 类错误码转业务化提示，不展示原始技术报错
+      showToast(answerMode.value === 'database' ? friendlyQueryError(err) : extractError(err, '回答失败，请重试'))
     } finally {
       isWaiting.value = false
       await scrollBottom()
@@ -237,6 +246,7 @@ export function useChat({ nextId, showToast }) {
     isWaiting,
     requestFailed,
     retrievalMode,
+    answerMode,
     messages,
     formatSources,
     renderMarkdown,

@@ -98,6 +98,32 @@ export function sourceLocationText(source = {}) {
   return parts.join(' · ')
 }
 
+// ===== 智能问数：问答模式（取数来源，与 retrieval_mode 检索通道互不冲突） =====
+export const ANSWER_MODES = [
+  { value: 'auto', label: '自动判断' },
+  { value: 'file', label: '查文件' },
+  { value: 'database', label: '查数据库' }
+]
+export const RESOLVED_MODE_LABELS = { file: '查文件', database: '查数据库' }
+
+/** 后端错误码 / detail 映射成业务化提示，不把原始技术报错直接展示给用户 */
+export function friendlyQueryError(err) {
+  const data = err?.response?.data
+  const raw = typeof data === 'string'
+    ? data
+    : data?.detail || data?.message || err?.message || ''
+  const text = String(raw)
+  const rules = [
+    [/生成查询失败|sql_generation_failed|生成\s*sql\s*失败/i, '暂时无法理解这个问题，换个说法再试一次。'],
+    [/查询超时|query_timeout|timeout/i, '这次查询耗时过长，已自动停止，可以缩小范围再试。'],
+    [/超出行数上限|max_rows|row_limit|行数上限/i, '这次查询涉及的数据量过大，已自动停止，建议缩小时间或范围。'],
+    [/无权限访问该表|forbidden|permission|越权|禁止访问/i, '没有权限查询这部分数据，如需使用请联系管理员。'],
+    [/查无结果|empty_result|no_result|空结果/i, '没有找到符合条件的数据，可以换个条件再试。']
+  ]
+  const matched = rules.find(([re]) => re.test(text))
+  return matched ? matched[1] : '这次查询没能完成，请稍后重试。'
+}
+
 /** 问答默认召回条数 / 检索相似度阈值，可由环境变量覆盖，换环境不改代码 */
 export const DEFAULT_TOP_K = Number(import.meta.env.VITE_TOP_K) || 5
 export const SCORE_THRESHOLD = Number(import.meta.env.VITE_SCORE_THRESHOLD) || 0.35
@@ -129,8 +155,13 @@ export const api = {
   // docx 在线预览：后端解析出 text/plain 纯文本正文，前端直接展示
   getDocumentPreview: (id) => http.get(`/documents/${id}/preview_text`, { responseType: 'text' }),
   // 问答耗时可能达到几十秒，单独放宽超时；其他接口仍用全局 15 秒
-  askQuestion: (question, top_k = DEFAULT_TOP_K, retrieval_mode) =>
-    http.post('/chat', { question, top_k, ...(retrieval_mode ? { retrieval_mode } : {}) }, { timeout: 120000 }),
+  askQuestion: (question, top_k = DEFAULT_TOP_K, retrieval_mode, answer_mode) =>
+    http.post('/chat', {
+      question,
+      top_k,
+      ...(retrieval_mode ? { retrieval_mode } : {}),
+      ...(answer_mode ? { answer_mode } : {})
+    }, { timeout: 120000 }),
   checkHealth: () => http.get('/health'),
   getAudits: (params) => http.get('/admin/audits', { params }),
   exportAudits: (params) => http.get('/admin/audits/export', { params, responseType: 'blob' }),
@@ -676,6 +707,88 @@ const MOCK_AUDITS = [
   }
 ]
 
+// 智能问数 mock：典型统计问题的结论、结构化表格与查询依据
+const MOCK_QUERY_CASES = [
+  {
+    keywords: ['男生', '软件技术'],
+    answer: '2026 级软件技术专业共有 128 名男生。',
+    columns: ['年级', '专业', '性别', '人数'],
+    rows: [['2026', '软件技术', '男', '128']],
+    tables: ['students', 'majors'],
+    sql: "SELECT s.grade, m.name AS major, s.gender, COUNT(*) AS cnt FROM students s JOIN majors m ON s.major_id = m.id WHERE s.grade = '2026' AND m.name = '软件技术' AND s.gender = '男' GROUP BY s.grade, m.name, s.gender"
+  },
+  {
+    keywords: ['平均', '成绩'],
+    answer: '2026 级软件技术专业平均成绩为 82.6 分。',
+    columns: ['年级', '专业', '平均分'],
+    rows: [['2026', '软件技术', '82.6']],
+    tables: ['scores', 'students'],
+    sql: "SELECT s.grade, m.name AS major, ROUND(AVG(sc.score), 1) AS avg_score FROM scores sc JOIN students s ON sc.student_id = s.id JOIN majors m ON s.major_id = m.id WHERE s.grade = '2026' AND m.name = '软件技术' GROUP BY s.grade, m.name"
+  },
+  {
+    keywords: ['排名', '最多', '前'],
+    answer: '按在读人数排名，前三位专业依次为软件技术、计算机应用、人工智能。',
+    columns: ['排名', '专业', '在读人数'],
+    rows: [['1', '软件技术', '386'], ['2', '计算机应用', '312'], ['3', '人工智能', '245']],
+    tables: ['students', 'majors'],
+    sql: 'SELECT m.name AS major, COUNT(*) AS cnt FROM students s JOIN majors m ON s.major_id = m.id GROUP BY m.name ORDER BY cnt DESC LIMIT 3'
+  },
+  {
+    keywords: ['2025', '入学', '时间筛选'],
+    answer: '2025 年入学学生共 1,204 人。',
+    columns: ['入学年份', '人数'],
+    rows: [['2025', '1204']],
+    tables: ['students'],
+    sql: "SELECT enroll_year, COUNT(*) AS cnt FROM students WHERE enroll_year = 2025 GROUP BY enroll_year"
+  }
+]
+
+const MOCK_DEFAULT_QUERY = {
+  answer: '当前在读学生共 2,317 人，分布在 12 个专业。',
+  columns: ['统计项', '数值'],
+  rows: [['在读学生数', '2317'], ['专业数', '12']],
+  tables: ['students', 'majors'],
+  sql: 'SELECT COUNT(DISTINCT s.id) AS students, COUNT(DISTINCT m.id) AS majors FROM students s JOIN majors m ON s.major_id = m.id'
+}
+
+// 自动路由：需聚合计算的问题走数据库问答，制度/文件类问题走本地文件问答
+const DB_QUESTION_RE = /(有多少|多少|几人|几名|统计|排名|平均|最高|最低|最新|总数|总人数|数量|占比|合计|求和|分布|各.*人数|同比|环比|前\s*\d|人数)/
+
+const MOCK_QUERY_NOTICES = [
+  { re: /(查无结果|空结果|不存在|没有数据)/, type: 'empty', message: '没有找到符合条件的数据，可以换个条件再试。' },
+  { re: /(查询超时|超时)/, type: 'error', message: '这次查询耗时过长，已自动停止，可以缩小范围再试。' },
+  { re: /(超出行数|全表|拉取全表|数据量过大)/, type: 'error', message: '这次查询涉及的数据量过大，已自动停止，建议缩小时间或范围。' },
+  { re: /(无权限|越权|敏感表|其他部门)/, type: 'blocked', message: '没有权限查询这部分数据，如需使用请联系管理员。' },
+  { re: /(生成失败|修改数据|删除数据|插入数据|写入)/, type: 'blocked', message: '出于数据安全考虑，只支持查询，不支持修改或删除数据。' }
+]
+
+function mockQueryAnswer(text, answerMode, retrievalMode) {
+  const base = {
+    sources: [],
+    retrieval_mode: retrievalMode,
+    answer_mode: answerMode,
+    resolved_mode: 'database',
+    query_result: null,
+    query_basis: null,
+    query_notice: null
+  }
+  const notice = MOCK_QUERY_NOTICES.find((item) => item.re.test(text))
+  if (notice) {
+    return {
+      ...base,
+      answer: notice.message,
+      query_notice: { type: notice.type, message: notice.message }
+    }
+  }
+  const found = MOCK_QUERY_CASES.find((c) => c.keywords.some((k) => text.includes(k))) || MOCK_DEFAULT_QUERY
+  return {
+    ...base,
+    answer: found.answer,
+    query_result: { columns: found.columns, rows: found.rows },
+    query_basis: { tables: found.tables, sql: found.sql, row_count: found.rows.length }
+  }
+}
+
 export const mock = {
   login: async (payload) => {
     const username = String(payload?.username || '').trim()
@@ -739,8 +852,19 @@ export const mock = {
     )
   },
 
-  askQuestion: async (question, top_k = DEFAULT_TOP_K, retrieval_mode = 'rag') => {
+  askQuestion: async (question, top_k = DEFAULT_TOP_K, retrieval_mode = 'rag', answer_mode = 'auto') => {
     await new Promise((resolve) => setTimeout(resolve, 1400))
+    const text = String(question || '')
+    const resolved =
+      answer_mode === 'auto' ? (DB_QUESTION_RE.test(text) ? 'database' : 'file') : answer_mode
+    if (resolved === 'database') return mockQueryAnswer(text, answer_mode, retrieval_mode)
+    const fileBase = {
+      answer_mode: answer_mode,
+      resolved_mode: 'file',
+      query_result: null,
+      query_basis: null,
+      query_notice: null
+    }
     if (retrieval_mode === 'graphrag') {
       // 模拟图谱问答：命中实体时返回图谱溯源，否则明确提示无图谱依据
       const text = String(question || '')
@@ -750,7 +874,8 @@ export const mock = {
           answer: '知识图谱中没有找到与本次问题相关的实体依据，无法基于图谱回答。请换用 RAG 模式或调整问题。',
           sources: [],
           retrieval_mode: 'graphrag',
-          graph_provenance: null
+          graph_provenance: null,
+          ...fileBase
         }
       }
       const node = matched[0]
@@ -767,10 +892,12 @@ export const mock = {
             to: MOCK_GRAPH.nodes.find((n) => n.id === r.to)?.name || r.to
           })),
           source_docs: [...new Set([node.source_doc])]
-        }
+        },
+        ...fileBase
       }
     }
     return {
+      ...fileBase,
       answer:
         '报销流程：员工填写申请单，附上票据[1]，部门负责人审批，转交财务复核[2]，复核完成执行打款。',
       sources: [

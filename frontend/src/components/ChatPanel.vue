@@ -12,6 +12,17 @@
         </div>
       </div>
       <div class="header-right">
+        <div class="mode-switch" role="group" aria-label="问答方式">
+          <button
+            v-for="item in ANSWER_MODES"
+            :key="item.value"
+            type="button"
+            class="mode-btn"
+            :class="{ active: answerMode === item.value }"
+            :aria-pressed="answerMode === item.value"
+            @click="answerMode = item.value"
+          >{{ item.label }}</button>
+        </div>
         <div class="mode-switch" role="group" aria-label="检索模式">
           <button
             type="button"
@@ -78,6 +89,36 @@
         <div class="bubble">
           <!-- eslint-disable-next-line vue/no-v-html -- 内容已在 renderMarkdown 中做 HTML 转义 -->
           <div class="bubble-text" v-html="renderMarkdown(msg.content)" @click="onBubbleClick($event, msg)"></div>
+          <div v-if="msg.resolved_mode" class="mode-tag">
+            本次{{ RESOLVED_MODE_LABELS[msg.resolved_mode] || '查文件' }}
+            <span v-if="msg.answer_mode === 'auto'">（自动判断）</span>
+          </div>
+          <div v-if="msg.query_notice" class="query-notice" :class="msg.query_notice.type">
+            {{ msg.query_notice.message }}
+          </div>
+          <div v-if="msg.query_result?.columns?.length" class="query-block">
+            <div class="query-table-wrap">
+              <table class="query-table">
+                <thead>
+                  <tr><th v-for="(col, ci) in msg.query_result.columns" :key="ci">{{ col }}</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(row, ri) in msg.query_result.rows || []" :key="ri">
+                    <td v-for="(cell, ci) in row" :key="ci">{{ cell }}</td>
+                  </tr>
+                  <tr v-if="!(msg.query_result.rows || []).length">
+                    <td :colspan="msg.query_result.columns.length" class="query-empty">暂无数据</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <details v-if="msg.query_basis" class="query-basis">
+              <summary>查询依据（可展开核对）</summary>
+              <div class="basis-row"><strong>所用表：</strong>{{ (msg.query_basis.tables || []).join('、') || '—' }}</div>
+              <div class="basis-row"><strong>命中行数：</strong>{{ msg.query_basis.row_count ?? 0 }}</div>
+              <div class="basis-sql"><strong>生成的查询：</strong><code>{{ msg.query_basis.sql || '—' }}</code></div>
+            </details>
+          </div>
           <div v-if="msg.sources?.length" class="source-text">
             <span class="source-label">来源</span>
             {{ formatSources(msg.sources) }}
@@ -148,6 +189,7 @@
 
 <script setup>
 import { useKnowledge } from '../composables/useKnowledgeBase'
+import { ANSWER_MODES, RESOLVED_MODE_LABELS } from '../api/knowledge'
 
 const {
   scrollRef,
@@ -157,6 +199,7 @@ const {
   messages,
   isOnline,
   retrievalMode,
+  answerMode,
   openToolPanel,
   openSearch,
   formatSources,
@@ -392,6 +435,90 @@ const {
   border: 1px solid #eef1f6;
   border-bottom-left-radius: 6px;
 }
+.mode-tag {
+  display: inline-block;
+  margin-top: 8px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 11px;
+}
+.query-notice {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  background: #fffbeb;
+  color: #92400e;
+}
+.query-notice.error,
+.query-notice.blocked {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+.query-block {
+  margin-top: 10px;
+  font-size: 12px;
+}
+.query-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+}
+.query-table {
+  border-collapse: collapse;
+  width: 100%;
+  background: #fff;
+}
+.query-table th,
+.query-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid #eef1f6;
+  text-align: left;
+  white-space: nowrap;
+}
+.query-table th {
+  background: #f8fafc;
+  color: #475569;
+  font-weight: 600;
+}
+.query-table tr:last-child td {
+  border-bottom: none;
+}
+.query-empty {
+  text-align: center;
+  color: #94a3b8;
+}
+.query-basis {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border: 1px dashed #cbd5e1;
+  border-radius: 10px;
+  color: #475569;
+  font-size: 12px;
+}
+.query-basis summary {
+  cursor: pointer;
+  color: #2563eb;
+  font-weight: 500;
+}
+.basis-row,
+.basis-sql {
+  margin-top: 6px;
+  word-break: break-all;
+}
+.basis-sql code {
+  display: block;
+  margin-top: 4px;
+  padding: 8px;
+  background: #f1f5f9;
+  border-radius: 6px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: #334155;
+}
 .source-text {
   margin-top: 8px;
   font-size: 12px;
@@ -551,6 +678,15 @@ textarea {
   .input-footer {
     padding-left: 12px;
     padding-right: 12px;
+  }
+  .header-right {
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .mode-btn {
+    padding: 5px 8px;
+    font-size: 12px;
   }
   .header-avatar {
     width: 38px;

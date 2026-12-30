@@ -20,6 +20,7 @@ vi.mock('../../api/knowledge', () => ({
   getFileCategory: () => 'document',
   sourceTypeLabel: (type) => ({ upload: '本地上传', web: '网页', ftp: 'FTP', db: '数据库', api: 'API' }[type] || type || '本地上传'),
   formatTimestamp: () => '',
+  friendlyQueryError: () => '这次查询没能完成，请稍后重试。',
   api: {
     getDocuments: vi.fn(),
     uploadDocument: vi.fn(),
