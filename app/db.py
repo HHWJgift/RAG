@@ -2,8 +2,18 @@
 import time
 
 import psycopg2
+import psycopg2.sql
 
-from app.config import DB_HOST, DB_NAME, DB_PASSWORD, DB_PORT, DB_USER
+from app.config import (
+    DB_HOST,
+    DB_NAME,
+    DB_PASSWORD,
+    DB_PORT,
+    DB_USER,
+    NL2SQL_DB_NAME,
+    NL2SQL_PASSWORD,
+    NL2SQL_USER,
+)
 
 
 def _db_connection():
@@ -113,6 +123,11 @@ def init_postgres() -> None:
                     cursor.execute("ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS injection_flag BOOLEAN DEFAULT FALSE")
                     cursor.execute("ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS retrieval_mode VARCHAR(16) DEFAULT 'rag'")
                     cursor.execute("ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS graph_hits JSONB")
+                    cursor.execute("ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS qa_mode VARCHAR(8) DEFAULT 'file'")
+                    cursor.execute("ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS nl2sql_query TEXT")
+                    cursor.execute("ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS nl2sql_table VARCHAR(255)")
+                    cursor.execute("ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS nl2sql_status VARCHAR(32)")
+                    cursor.execute("ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS nl2sql_error TEXT")
                     cursor.execute(
                         "CREATE TABLE IF NOT EXISTS tool_call_logs ("
                         "id SERIAL PRIMARY KEY, "
@@ -212,5 +227,230 @@ def _get_department_name(department_id: int | None):
             cursor.execute("SELECT name FROM departments WHERE id = %s", (department_id,))
             row = cursor.fetchone()
             return row[0] if row else None
+    finally:
+        conn.close()
+
+
+# ===== 智能问数：业务测试库 biz 幂等初始化 =====
+_BIZ_TABLES = ("departments", "majors", "classes", "students", "courses", "scores")
+
+
+def _seed_biz_rows(cursor, table: str, columns: tuple[str, ...], rows: list[tuple]) -> None:
+    columns_sql = ", ".join(columns)
+    placeholders = ", ".join(["%s"] * len(columns))
+    for row in rows:
+        cursor.execute(
+            f"INSERT INTO {table} ({columns_sql}) VALUES ({placeholders}) "
+            "ON CONFLICT (id) DO NOTHING",
+            row,
+        )
+
+
+def init_biz_database() -> None:
+    """幂等初始化业务测试库 biz：只读账号、测试表、测试数据、部门 RLS 隔离。"""
+    from psycopg2 import sql as pgsql
+
+    admin_conn = psycopg2.connect(
+        host=DB_HOST,
+        port=DB_PORT,
+        user=DB_USER,
+        password=DB_PASSWORD,
+        dbname="postgres",
+    )
+    admin_conn.autocommit = True
+    try:
+        with admin_conn.cursor() as cursor:
+            cursor.execute("SELECT 1 FROM pg_database WHERE datname = %s", (NL2SQL_DB_NAME,))
+            if not cursor.fetchone():
+                cursor.execute(
+                    pgsql.SQL("CREATE DATABASE {}").format(pgsql.Identifier(NL2SQL_DB_NAME))
+                )
+            cursor.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (NL2SQL_USER,))
+            if not cursor.fetchone():
+                cursor.execute(
+                    pgsql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+                        pgsql.Identifier(NL2SQL_USER), pgsql.Literal(NL2SQL_PASSWORD)
+                    )
+                )
+            else:
+                cursor.execute(
+                    pgsql.SQL("ALTER ROLE {} WITH LOGIN PASSWORD {}").format(
+                        pgsql.Identifier(NL2SQL_USER), pgsql.Literal(NL2SQL_PASSWORD)
+                    )
+                )
+            cursor.execute(
+                pgsql.SQL("ALTER ROLE {} SET default_transaction_read_only = on").format(
+                    pgsql.Identifier(NL2SQL_USER)
+                )
+            )
+            cursor.execute(
+                pgsql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+                    pgsql.Identifier(NL2SQL_DB_NAME), pgsql.Identifier(NL2SQL_USER)
+                )
+            )
+    finally:
+        admin_conn.close()
+
+    conn = psycopg2.connect(
+        host=DB_HOST,
+        port=DB_PORT,
+        user=DB_USER,
+        password=DB_PASSWORD,
+        dbname=NL2SQL_DB_NAME,
+    )
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "CREATE TABLE IF NOT EXISTS departments (id SERIAL PRIMARY KEY, name TEXT)"
+            )
+            cursor.execute(
+                "CREATE TABLE IF NOT EXISTS majors (id SERIAL PRIMARY KEY, name TEXT, department_id INT)"
+            )
+            cursor.execute(
+                "CREATE TABLE IF NOT EXISTS classes (id SERIAL PRIMARY KEY, name TEXT, major_id INT, grade TEXT)"
+            )
+            cursor.execute(
+                "CREATE TABLE IF NOT EXISTS students "
+                "(id SERIAL PRIMARY KEY, name TEXT, gender TEXT, class_id INT, enrollment_year INT)"
+            )
+            cursor.execute(
+                "CREATE TABLE IF NOT EXISTS courses "
+                "(id SERIAL PRIMARY KEY, name TEXT, credit INT, teacher TEXT)"
+            )
+            cursor.execute(
+                "CREATE TABLE IF NOT EXISTS scores "
+                "(id SERIAL PRIMARY KEY, student_id INT, course_id INT, score INT, term TEXT)"
+            )
+
+            _seed_biz_rows(
+                cursor, "departments", ("id", "name"),
+                [(1, "A部门"), (2, "B部门")],
+            )
+            _seed_biz_rows(
+                cursor, "majors", ("id", "name", "department_id"),
+                [
+                    (1, "软件技术", 1),
+                    (2, "大数据技术", 1),
+                    (3, "电子商务", 2),
+                    (4, "会计", 2),
+                ],
+            )
+            _seed_biz_rows(
+                cursor, "classes", ("id", "name", "major_id", "grade"),
+                [
+                    (1, "软件2601", 1, "2026级"),
+                    (2, "软件2602", 1, "2026级"),
+                    (3, "大数据2601", 2, "2026级"),
+                    (4, "电商2601", 3, "2026级"),
+                    (5, "会计2501", 4, "2025级"),
+                ],
+            )
+            _seed_biz_rows(
+                cursor, "students", ("id", "name", "gender", "class_id", "enrollment_year"),
+                [
+                    (1, "张伟", "男", 1, 2026),
+                    (2, "李娜", "女", 1, 2026),
+                    (3, "王强", "男", 1, 2026),
+                    (4, "刘洋", "男", 1, 2026),
+                    (5, "陈静", "女", 1, 2026),
+                    (6, "赵磊", "男", 2, 2026),
+                    (7, "孙丽", "女", 2, 2026),
+                    (8, "周涛", "男", 2, 2026),
+                    (9, "吴敏", "女", 3, 2026),
+                    (10, "郑浩", "男", 3, 2026),
+                    (11, "王芳", "女", 4, 2026),
+                    (12, "李军", "男", 4, 2026),
+                    (13, "张敏", "女", 5, 2025),
+                    (14, "刘强", "男", 5, 2025),
+                ],
+            )
+            _seed_biz_rows(
+                cursor, "courses", ("id", "name", "credit", "teacher"),
+                [
+                    (1, "高等数学", 4, "王老师"),
+                    (2, "程序设计基础", 4, "李老师"),
+                    (3, "数据库原理", 3, "张老师"),
+                    (4, "电子商务概论", 3, "赵老师"),
+                    (5, "会计基础", 3, "孙老师"),
+                ],
+            )
+            _seed_biz_rows(
+                cursor, "scores", ("id", "student_id", "course_id", "score", "term"),
+                [
+                    (1, 1, 1, 88, "2026-2027-1"),
+                    (2, 1, 2, 92, "2026-2027-1"),
+                    (3, 2, 1, 79, "2026-2027-1"),
+                    (4, 2, 2, 85, "2026-2027-1"),
+                    (5, 3, 1, 91, "2026-2027-1"),
+                    (6, 3, 3, 86, "2026-2027-1"),
+                    (7, 4, 1, 73, "2026-2027-1"),
+                    (8, 5, 2, 95, "2026-2027-1"),
+                    (9, 6, 1, 82, "2026-2027-1"),
+                    (10, 7, 2, 88, "2026-2027-1"),
+                    (11, 8, 3, 90, "2026-2027-1"),
+                    (12, 9, 1, 77, "2026-2027-1"),
+                    (13, 10, 3, 84, "2026-2027-1"),
+                    (14, 11, 4, 89, "2026-2027-1"),
+                    (15, 12, 4, 76, "2026-2027-1"),
+                    (16, 13, 5, 93, "2025-2026-2"),
+                    (17, 14, 5, 81, "2025-2026-2"),
+                ],
+            )
+            for table in _BIZ_TABLES:
+                cursor.execute(
+                    f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), "
+                    f"COALESCE((SELECT MAX(id) FROM {table}), 1))"
+                )
+
+            department_expr = "NULLIF(current_setting('app.department_id', true), '')::int"
+            rls_specs = [
+                (
+                    "departments",
+                    f"CREATE POLICY dept_scope ON departments FOR SELECT USING (id = {department_expr})",
+                ),
+                (
+                    "majors",
+                    f"CREATE POLICY dept_scope ON majors FOR SELECT USING (department_id = {department_expr})",
+                ),
+                (
+                    "classes",
+                    "CREATE POLICY dept_scope ON classes FOR SELECT USING (major_id IN ("
+                    f"SELECT id FROM majors WHERE department_id = {department_expr}))",
+                ),
+                (
+                    "students",
+                    "CREATE POLICY dept_scope ON students FOR SELECT USING (class_id IN ("
+                    "SELECT c.id FROM classes c JOIN majors m ON c.major_id = m.id "
+                    f"WHERE m.department_id = {department_expr}))",
+                ),
+                (
+                    "scores",
+                    "CREATE POLICY dept_scope ON scores FOR SELECT USING (student_id IN ("
+                    "SELECT s.id FROM students s JOIN classes c ON s.class_id = c.id "
+                    "JOIN majors m ON c.major_id = m.id "
+                    f"WHERE m.department_id = {department_expr}))",
+                ),
+            ]
+            for table, policy_sql in rls_specs:
+                cursor.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
+                cursor.execute(f"DROP POLICY IF EXISTS dept_scope ON {table}")
+                cursor.execute(policy_sql)
+
+            # 只读权限：仅 CONNECT / USAGE / SELECT
+            ident_user = pgsql.Identifier(NL2SQL_USER)
+            cursor.execute(pgsql.SQL("REVOKE ALL ON SCHEMA public FROM {}").format(ident_user))
+            cursor.execute(pgsql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(ident_user))
+            cursor.execute(
+                pgsql.SQL("REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {}").format(ident_user)
+            )
+            cursor.execute(
+                pgsql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA public TO {}").format(ident_user)
+            )
+            cursor.execute(
+                pgsql.SQL(
+                    "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO {}"
+                ).format(ident_user)
+            )
+        conn.commit()
     finally:
         conn.close()

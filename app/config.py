@@ -209,3 +209,23 @@ SOURCE_DB_MAX_ROWS = int(os.getenv("SOURCE_DB_MAX_ROWS", "500"))
 SOURCE_API_TIMEOUT = float(os.getenv("SOURCE_API_TIMEOUT", "20"))
 SOURCE_API_MAX_PAGES = int(os.getenv("SOURCE_API_MAX_PAGES", "20"))
 SOURCE_SCHEDULER_INTERVAL_SECONDS = int(os.getenv("SOURCE_SCHEDULER_INTERVAL_SECONDS", "60"))
+
+# ===== 智能问数（NL2SQL，第5步） =====
+NL2SQL_ENABLED = os.getenv("NL2SQL_ENABLED", "true").lower() == "true"
+NL2SQL_DB_NAME = os.getenv("NL2SQL_DB_NAME", "biz")
+NL2SQL_USER = os.getenv("NL2SQL_USER", "biz_readonly")
+NL2SQL_PASSWORD = os.getenv("NL2SQL_PASSWORD", "biz_readonly_pwd")
+NL2SQL_DSN = os.getenv("NL2SQL_DSN") or (
+    f"postgresql://{NL2SQL_USER}:{NL2SQL_PASSWORD}@{DB_HOST}:{DB_PORT}/{NL2SQL_DB_NAME}"
+)
+NL2SQL_MAX_ROWS = int(os.getenv("NL2SQL_MAX_ROWS", "200"))
+NL2SQL_TIMEOUT = float(os.getenv("NL2SQL_TIMEOUT", "10"))
+NL2SQL_BLOCKED_TABLES = [
+    table.strip().lower()
+    for table in os.getenv("NL2SQL_BLOCKED_TABLES", "audit_logs,users,sessions").split(",")
+    if table.strip()
+]
+NL2SQL_SCHEMA_TEXT = os.getenv("NL2SQL_SCHEMA_TEXT", "")
+NL2SQL_SCHEMA_FILE = os.getenv("NL2SQL_SCHEMA_FILE", "")
+NL2SQL_MODEL_PROVIDER = os.getenv("NL2SQL_MODEL_PROVIDER", "").strip()
+NL2SQL_MODEL = os.getenv("NL2SQL_MODEL", "").strip()

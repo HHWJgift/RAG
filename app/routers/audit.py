@@ -100,7 +100,9 @@ def list_audits(
             total = cursor.fetchone()["total"]
             cursor.execute(
                 "SELECT id, user_id, username, department_id, question, answer, "
-                "is_refusal, injection_flag, latency_ms, model_name, config_version, created_at "
+                "is_refusal, injection_flag, retrieval_mode, graph_hits, latency_ms, "
+                "model_name, config_version, "
+                "qa_mode, nl2sql_query, nl2sql_table, nl2sql_status, nl2sql_error, created_at "
                 f"FROM audit_logs{where_sql} "
                 "ORDER BY created_at DESC, id DESC LIMIT %s OFFSET %s",
                 params + [page_size, (page - 1) * page_size],
@@ -137,8 +139,10 @@ def export_audits(
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cursor:
             cursor.execute(
                 "SELECT id, user_id, username, department_id, question, answer, recalled_chunks, "
-                "filter_condition, citations, is_refusal, injection_flag, latency_ms, model_name, "
-                f"config_version, created_at FROM audit_logs{where_sql} ORDER BY created_at DESC, id DESC",
+                "filter_condition, citations, is_refusal, injection_flag, retrieval_mode, graph_hits, "
+                "latency_ms, model_name, "
+                "config_version, qa_mode, nl2sql_query, nl2sql_table, nl2sql_status, nl2sql_error, "
+                f"created_at FROM audit_logs{where_sql} ORDER BY created_at DESC, id DESC",
                 params,
             )
             rows = [dict(row) for row in cursor.fetchall()]
@@ -150,7 +154,10 @@ def export_audits(
     writer.writerow([
         "id", "user_id", "username", "department_id", "question", "answer",
         "recalled_chunks", "filter_condition", "citations", "is_refusal", "injection_flag",
-        "latency_ms", "model_name", "config_version", "created_at",
+        "retrieval_mode", "graph_hits",
+        "latency_ms", "model_name", "config_version",
+        "qa_mode", "nl2sql_query", "nl2sql_table", "nl2sql_status", "nl2sql_error",
+        "created_at",
     ])
     for row in rows:
         writer.writerow([
@@ -165,9 +172,18 @@ def export_audits(
             json.dumps(row["citations"], ensure_ascii=False),
             row["is_refusal"],
             row["injection_flag"],
+            row.get("retrieval_mode"),
+            json.dumps(row.get("graph_hits"), ensure_ascii=False)
+            if row.get("graph_hits") is not None
+            else "",
             row["latency_ms"],
             row["model_name"],
             row["config_version"],
+            row.get("qa_mode"),
+            row.get("nl2sql_query"),
+            row.get("nl2sql_table"),
+            row.get("nl2sql_status"),
+            row.get("nl2sql_error"),
             row["created_at"].isoformat() if row["created_at"] else "",
         ])
 
@@ -182,8 +198,10 @@ def get_audit_detail(audit_id: int, _admin: dict = Depends(require_admin)):
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cursor:
             cursor.execute(
                 "SELECT id, user_id, username, department_id, question, answer, recalled_chunks, "
-                "filter_condition, citations, is_refusal, injection_flag, latency_ms, model_name, "
-                "config_version, created_at FROM audit_logs WHERE id = %s",
+                "filter_condition, citations, is_refusal, injection_flag, retrieval_mode, graph_hits, "
+                "latency_ms, model_name, "
+                "config_version, qa_mode, nl2sql_query, nl2sql_table, nl2sql_status, nl2sql_error, "
+                "created_at FROM audit_logs WHERE id = %s",
                 (audit_id,),
             )
             row = cursor.fetchone()

@@ -79,7 +79,7 @@ def admin_list_documents(
             cursor.execute(
                 "SELECT d.id, d.filename, d.department_id, dep.name AS department_name, "
                 "d.owner_id, u.username AS uploader, d.version, d.is_current, d.chunk_count, "
-                "d.injection_suspected, d.created_at "
+                "d.injection_suspected, d.source_type, d.source_url, d.source_path, d.created_at "
                 "FROM documents d "
                 "LEFT JOIN departments dep ON dep.id = d.department_id "
                 "LEFT JOIN users u ON u.id = d.owner_id"
@@ -105,6 +105,9 @@ def admin_list_documents(
             "chunk_count": chunk_count,
             "status": "indexed" if chunk_count > 0 else "pending",
             "injection_suspected": bool(row.get("injection_suspected")),
+            "source_type": row.get("source_type") or "upload",
+            "source_url": row.get("source_url"),
+            "source_path": row.get("source_path"),
             "created_at": row["created_at"].isoformat() if row.get("created_at") else None,
         })
 
@@ -290,7 +293,15 @@ def admin_reindex(
                 "error": str(exc),
             })
 
-    return {"total": len(docs), "success": success, "failed": failed, "results": results}
+    return {
+        "total": len(docs),
+        "success": success,
+        "failed": failed,
+        "results": results,
+        # 兼容别名（与接口约定表示例字段对齐）
+        "reindexed": success,
+        "message": "重建完成",
+    }
 
 
 @router.post("/api/admin/documents/{doc_id}/restore")
@@ -449,6 +460,10 @@ def admin_rescan_injection(_admin: dict = Depends(require_admin)):
         "updated": updated,
         "flagged": flagged,
         "results": results,
+        # 兼容别名（与接口约定表示例字段对齐）
+        "scanned_documents": updated,
+        "suspicious_documents": flagged,
+        "message": "重扫完成",
     }
 
 
@@ -543,6 +558,7 @@ def admin_retrieval_debug(
     return {
         "question": question,
         "department_id": department_id,
+        "retrieval_mode": "rag",
         "top_k": top_k,
         "score_threshold": SCORE_THRESHOLD,
         "hits": items,

@@ -204,7 +204,9 @@ def create_source(department_id: int, payload: dict) -> dict:
         conn.commit()
     finally:
         conn.close()
-    return _serialize_source(row)
+    result = _serialize_source(row)
+    result["message"] = "创建成功"
+    return result
 
 
 def update_source(department_id: int, source_id: int, payload: dict) -> dict:
@@ -246,7 +248,9 @@ def update_source(department_id: int, source_id: int, payload: dict) -> dict:
         conn.commit()
     finally:
         conn.close()
-    return _serialize_source(row)
+    result = _serialize_source(row)
+    result["message"] = "更新成功"
+    return result
 
 
 def delete_source(department_id: int, source_id: int) -> dict:
@@ -261,7 +265,7 @@ def delete_source(department_id: int, source_id: int) -> dict:
         conn.commit()
     finally:
         conn.close()
-    return {"deleted": source_id}
+    return {"deleted": source_id, "message": "删除成功"}
 
 
 def list_sync_logs(department_id: int, source_id: int, limit: int = 50) -> dict:

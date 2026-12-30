@@ -28,9 +28,28 @@ from app.services.graph_rag import (
     find_entities,
 )
 from app.services.llm import call_chat, current_model_name
+from app.services.nl2sql import run_nl2sql
 from app.services.retrieval import hybrid_search
 
 router = APIRouter()
+
+_DB_INTENT_RE = re.compile(
+    r"有多少|多少|数量|统计|排名|平均|最高|最低|最新|总计|总数|合计|占比|比例|几年|几门|几人|几个|"
+    r"求和|汇总|均值|最大值|最小值|人数|共计"
+)
+_FILE_INTENT_RE = re.compile(r"制度|规定|流程|办法|政策|手册|文件|通知|要求|规范|方案|章程|指南")
+
+
+def _resolve_qa_mode(qa_mode: str, question: str) -> str:
+    """qa_mode 路由：手动 file/db 直接返回；auto 按意图关键词判断（制度/文件类优先 file，聚合计算类 db）。"""
+    if qa_mode in ("file", "db"):
+        return qa_mode
+    text = question or ""
+    if _FILE_INTENT_RE.search(text):
+        return "file"
+    if _DB_INTENT_RE.search(text):
+        return "db"
+    return "file"
 
 _SHORT_ANSWER_MAX_LEN = 20
 _REFUSAL_NORMALIZE_RE = re.compile(r"[\s，。！？!?,.、~～…\-_:：;；\"'“”‘’（）()【】\[\]《》<>]+")
@@ -248,6 +267,11 @@ def _safe_write_audit(
     injection_flag: bool = False,
     retrieval_mode: str = "rag",
     graph_hits=None,
+    qa_mode: str = "file",
+    nl2sql_query: str | None = None,
+    nl2sql_table: str | None = None,
+    nl2sql_status: str | None = None,
+    nl2sql_error: str | None = None,
 ) -> None:
     latency_ms = int((time.perf_counter() - started_at) * 1000)
     try:
@@ -267,6 +291,11 @@ def _safe_write_audit(
             injection_flag=injection_flag,
             retrieval_mode=retrieval_mode,
             graph_hits=graph_hits,
+            qa_mode=qa_mode,
+            nl2sql_query=nl2sql_query,
+            nl2sql_table=nl2sql_table,
+            nl2sql_status=nl2sql_status,
+            nl2sql_error=nl2sql_error,
         )
     except Exception as exc:
         log_audit_failure(
@@ -317,8 +346,18 @@ def _run_graphrag_chat(
             injection_flag=False,
             retrieval_mode="graphrag",
             graph_hits=None,
+            qa_mode="file",
         )
-        return {"answer": refusal_answer, "sources": [], "graph_provenance": None}
+        return {
+            "answer": refusal_answer,
+            "sources": [],
+            "graph_provenance": None,
+            "retrieval_mode": "graphrag",
+            "qa_mode": "file",
+            "data_query": None,
+            "error_code": None,
+            "error_message": None,
+        }
 
     provenance = build_provenance(nodes, relations)
     context = build_graph_context(nodes, relations)
@@ -374,8 +413,93 @@ def _run_graphrag_chat(
         injection_flag=False,
         retrieval_mode="graphrag",
         graph_hits=provenance,
+        qa_mode="file",
     )
-    return {"answer": answer, "sources": [], "graph_provenance": provenance}
+    return {
+        "answer": answer,
+        "sources": [],
+        "graph_provenance": provenance,
+        "retrieval_mode": "graphrag",
+        "qa_mode": "file",
+        "data_query": None,
+        "error_code": None,
+        "error_message": None,
+    }
+
+
+def _run_db_chat(
+    *,
+    current_user: dict,
+    department_id: int,
+    question: str,
+    filter_condition: dict,
+    started_at: float,
+    retrieval_mode: str = "rag",
+) -> dict:
+    """智能问数（db）分支：NL2SQL 结构化结果 + 自然语言总结，失败返回明确错误码。"""
+    nl = run_nl2sql(question, department_id)
+    status = nl.get("status") or "execution_failed"
+    error_code = nl.get("error_code")
+    error_message = nl.get("error_message")
+    data_query = {
+        "columns": nl.get("columns") or [],
+        "rows": nl.get("rows") or [],
+        "summary": nl.get("summary") or "",
+        "table": nl.get("table") or "",
+        "sql": nl.get("sql") or "",
+        "row_count": int(nl.get("row_count") or 0),
+    }
+    if nl.get("success"):
+        answer = nl.get("summary") or ""
+    else:
+        answer = nl.get("summary") or error_message or "智能问数执行失败"
+    is_refusal = status == "no_result"
+
+    try:
+        conn = _db_connection()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "INSERT INTO chat_history (question, answer, user_id, department_id, created_at) "
+                    "VALUES (%s, %s, %s, %s, %s)",
+                    (question, answer, current_user["id"], department_id,
+                     datetime.datetime.now(datetime.timezone.utc)),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as exc:
+        print(f"保存问答记录失败: {exc}")
+
+    _safe_write_audit(
+        current_user=current_user,
+        department_id=department_id,
+        question=question,
+        answer=answer,
+        recalled_chunks=[],
+        filter_condition=filter_condition,
+        citations=[],
+        is_refusal=is_refusal,
+        started_at=started_at,
+        injection_flag=False,
+        retrieval_mode=retrieval_mode,
+        graph_hits=None,
+        qa_mode="db",
+        nl2sql_query=nl.get("sql") or None,
+        nl2sql_table=nl.get("table") or None,
+        nl2sql_status=status,
+        nl2sql_error=error_message,
+    )
+    return {
+        "answer": answer,
+        "sources": [],
+        "graph_provenance": None,
+        "retrieval_mode": retrieval_mode,
+        "qa_mode": "db",
+        "data_query": data_query,
+        "error_code": error_code,
+        "error_message": error_message,
+    }
 
 
 @router.post("/api/chat")
@@ -395,6 +519,10 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
     if retrieval_mode not in ("rag", "graphrag"):
         raise HTTPException(status_code=400, detail="retrieval_mode 仅支持 rag 或 graphrag")
     scene_id = request.scene_id
+    qa_mode_req = (request.qa_mode or "auto").strip().lower()
+    if qa_mode_req not in ("auto", "file", "db"):
+        raise HTTPException(status_code=400, detail="qa_mode 仅支持 auto / file / db")
+    actual_qa_mode = _resolve_qa_mode(qa_mode_req, question)
 
     limit = max(1, min(request.top_k, TOP_K)) if TOP_K > 0 else max(1, min(request.top_k, 20))
     filter_condition = {
@@ -405,6 +533,17 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
         "vector_weight": HYBRID_VECTOR_WEIGHT,
         "keyword_weight": HYBRID_KEYWORD_WEIGHT,
     }
+
+    # 智能问数（db）模式：走 NL2SQL，不走向量检索 / GraphRAG
+    if actual_qa_mode == "db":
+        return _run_db_chat(
+            current_user=current_user,
+            department_id=department_id,
+            question=question,
+            filter_condition={**filter_condition, "qa_mode": "db"},
+            started_at=started_at,
+            retrieval_mode=retrieval_mode,
+        )
 
     # 寒暄/闲聊：直接返回固定寒暄，不检索、不挂 sources、不写引用
     if _is_chitchat(question):
@@ -422,8 +561,18 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
             injection_flag=False,
             retrieval_mode=retrieval_mode,
             graph_hits=None,
+            qa_mode="file",
         )
-        return {"answer": answer, "sources": [], "graph_provenance": None}
+        return {
+            "answer": answer,
+            "sources": [],
+            "graph_provenance": None,
+            "retrieval_mode": retrieval_mode,
+            "qa_mode": "file",
+            "data_query": None,
+            "error_code": None,
+            "error_message": None,
+        }
 
     # GraphRAG 模式：不走向量检索，按知识图谱实体识别 + 子图扩展回答
     if retrieval_mode == "graphrag":
@@ -494,8 +643,18 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
             injection_flag=injection_flag,
             retrieval_mode=retrieval_mode,
             graph_hits=None,
+            qa_mode="file",
         )
-        return {"answer": refusal_answer, "sources": [], "graph_provenance": None}
+        return {
+            "answer": refusal_answer,
+            "sources": [],
+            "graph_provenance": None,
+            "retrieval_mode": retrieval_mode,
+            "qa_mode": "file",
+            "data_query": None,
+            "error_code": None,
+            "error_message": None,
+        }
 
     blocks = []
     base_sources = []
@@ -607,6 +766,16 @@ def chat(request: ChatRequest, current_user: dict = Depends(get_current_user)):
         injection_flag=injection_flag,
         retrieval_mode=retrieval_mode,
         graph_hits=None,
+        qa_mode="file",
     )
 
-    return {"answer": answer, "sources": final_sources, "graph_provenance": None}
+    return {
+        "answer": answer,
+        "sources": final_sources,
+        "graph_provenance": None,
+        "retrieval_mode": retrieval_mode,
+        "qa_mode": "file",
+        "data_query": None,
+        "error_code": None,
+        "error_message": None,
+    }

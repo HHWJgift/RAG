@@ -19,7 +19,7 @@ from app.config import (
     OLLAMA_BASE_URL,
     SESSION_TTL_DAYS,
 )
-from app.db import _db_connection, _get_department_name, init_postgres
+from app.db import _db_connection, _get_department_name, init_biz_database, init_postgres
 from app.routers.admin import router as admin_router
 from app.routers.audit import router as audit_router
 from app.routers.chat import router as chat_router
@@ -38,6 +38,10 @@ async def lifespan(app: FastAPI):
     init_with_retry()
     init_postgres()
     cleanup_orphan_documents()
+    try:
+        init_biz_database()
+    except Exception as exc:
+        print(f"初始化业务测试库 biz 失败: {exc}")
     try:
         from app.services.sources import start_scheduler
 

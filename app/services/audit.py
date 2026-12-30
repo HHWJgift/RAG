@@ -45,6 +45,11 @@ def write_audit_log(
     injection_flag: bool = False,
     retrieval_mode: str = "rag",
     graph_hits=None,
+    qa_mode: str = "file",
+    nl2sql_query: str | None = None,
+    nl2sql_table: str | None = None,
+    nl2sql_status: str | None = None,
+    nl2sql_error: str | None = None,
 ) -> None:
     """将一次问答的审计记录写入 PostgreSQL audit_logs 表。"""
     conn = _db_connection()
@@ -54,8 +59,10 @@ def write_audit_log(
                 "INSERT INTO audit_logs "
                 "(user_id, username, department_id, question, answer, recalled_chunks, "
                 "filter_condition, citations, is_refusal, injection_flag, latency_ms, "
-                "model_name, config_version, retrieval_mode, graph_hits) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                "model_name, config_version, retrieval_mode, graph_hits, "
+                "qa_mode, nl2sql_query, nl2sql_table, nl2sql_status, nl2sql_error) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
+                "%s, %s, %s, %s, %s)",
                 (
                     user_id,
                     username,
@@ -72,6 +79,11 @@ def write_audit_log(
                     config_version,
                     retrieval_mode,
                     psycopg2.extras.Json(graph_hits) if graph_hits is not None else None,
+                    qa_mode,
+                    nl2sql_query,
+                    nl2sql_table,
+                    nl2sql_status,
+                    nl2sql_error,
                 ),
             )
         conn.commit()

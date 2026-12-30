@@ -94,7 +94,7 @@ docker compose down -v            # 删除容器（数据在 ./local_data，不�
 | GET | `/api/documents/{id}` | 用户预览：直接返回原文件流（**需登录**；仅限本部门；`?download=1` 下载），不做任何文本转换 |
 | GET | `/api/documents/{id}/preview_text` | 在线文本预览（**需登录**；仅限本部门；支持 `.docx` / `.txt` / `.md`，用 MarkItDown 解析返回 `text/plain`；PDF/图片请使用原文件流接口） |
 | DELETE | `/api/documents/{id}` | 删除文档（**需登录**；普通用户仅限本部门、跨部门 403，**admin 可跨部门删除**；删除当前版本时自动恢复最大 version 的旧版为当前版本并重建向量，无旧版则返回明确说明） |
-| POST | `/api/chat` | RAG 问答（**需登录**；`retrieval_mode=rag\|graphrag`（默认 rag），可选 `scene_id`；混合检索 + 阈值过滤，仅本部门当前版本；**混合检索分数为归一加权后的分数（向量 0.6 + 关键词 0.4），阈值随之重新标定（默认 0.25）**；无命中直接拒答 `{"answer":"未找到","sources":[]}`；graphrag 响应含 `graph_provenance`（null 或 `{nodes,relations,source_docs}`）；`sources` 含 `source_type/source_url/source_path/timestamp/frame_pos`；纯文本答案 + 引用片段，问题上限 500 字；写入 chat_history 与 audit_logs） |
+| POST | `/api/chat` | 问答（**需登录**；`retrieval_mode=rag\|graphrag`（默认 rag），可选 `scene_id`；新增 `qa_mode=auto\|file\|db`（默认 auto，独立于 retrieval_mode）；混合检索 + 阈值过滤，仅本部门当前版本；**混合检索分数为归一加权后的分数（向量 0.6 + 关键词 0.4），阈值随之重新标定（默认 0.25）**；无命中直接拒答 `{"answer":"未找到","sources":[]}`；graphrag 响应含 `graph_provenance`（null 或 `{nodes,relations,source_docs}`）；`sources` 含 `source_type/source_url/source_path/timestamp/frame_pos`；响应新增 `qa_mode`、`data_query`（db 模式 `{columns,rows,summary,table,sql,row_count}`，file 模式 null）、`error_code`/`error_message`（NL2SQL 结构化错误码）；纯文本答案 + 引用片段，问题上限 500 字；写入 chat_history 与 audit_logs） |
 | GET | `/api/admin/audits` | 审计列表（**仅 admin**；筛选 `username` / `department_id` / `is_refusal` / `start_time` / `end_time`，分页 `page` / `page_size`） |
 | GET | `/api/admin/audits/{id}` | 审计详情（**仅 admin**；含 `recalled_chunks` / `filter_condition` / `citations`） |
 | GET | `/api/admin/audits/export` | 按相同筛选条件导出 CSV（**仅 admin**，`text/csv`） |
@@ -217,6 +217,20 @@ curl.exe -b cookies.txt -H "Content-Type: application/json" --data-binary "@ques
   - 扫描 PDF：`pypdfium2` 逐页渲染 PNG 后逐页 OCR（不再直接传 `application/pdf` 给 OCR，修复 400）；文本型 PDF 仍走 MarkItDown。
 - **接口字段扩展**：`POST /api/documents` 返回补 `source_type/source_url/source_path`；`GET /api/documents` 补 `source_type/source_url/source_path/source_meta`；`/api/chat` 的 `sources` 与 `/api/admin/retrieval/debug` 的 hits 增加 `source_type/source_url/source_path/timestamp/frame_pos`（原字段结构不变）。
 - **权限**：数据源全部接口要求 `require_admin`（未登录 401、普通用户 403）；按数据源 `department_id` 隔离，跨部门访问/操作返回 403/404。
+
+## 智能问数（数据库问答）
+
+- **业务测试库 biz（幂等初始化，复用现有 postgres 容器）**：应用启动时 `init_biz_database()` 自动创建独立库 `biz`、只读账号 `biz_readonly / biz_readonly_pwd`（仅 `CONNECT` / `USAGE` / `SELECT`，并设置 `default_transaction_read_only=on`，无写权限）、六张测试表 `departments / majors / classes / students / courses / scores` 及测试数据（A部门/B部门各若干专业班级学生成绩，`ON CONFLICT (id) DO NOTHING` 重复启动不会插入脏数据）。不新增数据库服务。
+- **部门隔离（RLS）**：对 `departments / majors / classes / students / scores` 启用行级安全策略，按 `current_setting('app.department_id')` 过滤；NL2SQL 执行前 `set_config('app.department_id', 当前用户 department_id, true)`，普通用户只能查到本部门数据（跨部门查询只会得到本部门范围结果或无结果）。
+- **NL2SQL 链路**（`app/services/nl2sql.py`）：问题 + 表结构说明（`NL2SQL_SCHEMA_TEXT` / `NL2SQL_SCHEMA_FILE`，均空时使用内置六表说明）→ 大模型生成只读 SQL（复用 `CHAT_PROVIDER` / 当前模型，可用 `NL2SQL_MODEL_PROVIDER` / `NL2SQL_MODEL` 覆盖）→ 安全校验 → 只读连接执行 → 结果整理（`columns / rows / row_count / summary / table / sql`）。`rows` 为二维数组（与 `columns` 对齐）；`summary` 仅基于查询结果生成自然语言总结，不估算、不编造。
+- **SQL 安全限制**：仅允许 `SELECT` / `WITH` 开头；拒绝 `INSERT/UPDATE/DELETE/DROP/ALTER/TRUNCATE/CREATE/GRANT/REVOKE/COPY/CALL/INTO` 等写关键字、多语句（分号多条）、SQL 注释；禁止 `pg_catalog` / `information_schema` / `pg_*` 系统对象与危险函数（`pg_sleep`/`dblink`/`set_config` 等）；禁止 `NL2SQL_BLOCKED_TABLES`（默认 `audit_logs,users,sessions`）及非业务表白名单（仅 6 张测试表可查）；限制 `NL2SQL_MAX_ROWS`（默认 200 行）与 `NL2SQL_TIMEOUT`（默认 10 秒，`statement_timeout`）；只读账号执行。
+- **`POST /api/chat` 新增 `qa_mode`（`auto|file|db`，默认 `auto`）**，与 `retrieval_mode` 独立：
+  - `auto`：问题含“制度/规定/流程/办法/政策/手册/文件/通知/要求/规范/...”→ `file`（原 RAG / GraphRAG）；含“有多少/数量/统计/排名/平均/最高/最低/最新/总计/占比/几年/几门/几人/几个...”→ `db`；其余 → `file`；
+  - `file`：走原 RAG / GraphRAG 流程（`data_query=null`）；
+  - `db`：走 NL2SQL（不走向量检索 / GraphRAG，`sources=[]`，`answer` 为自然语言总结）。
+- **响应追加字段（原字段保持不变）**：`qa_mode`（实际模式 `file`/`db`）、`data_query`（`db` 模式 `{columns, rows, summary, table, sql, row_count}`，`file` 模式 `null`）、`error_code` / `error_message`（成功均为 `null`）、`retrieval_mode`。
+- **NL2SQL 结构化错误码**：`NL2SQL_DISABLED`（未启用）、`NL2SQL_GENERATION_FAILED`（SQL 生成失败）、`NL2SQL_INVALID_SQL`（非法 SQL / 写操作 / 多语句）、`NL2SQL_FORBIDDEN_TABLE`（无权限访问该表 / 系统表 / blocked 表）、`NL2SQL_FORBIDDEN`（未分配部门）、`NL2SQL_TIMEOUT`（查询超时）、`NL2SQL_TOO_MANY_ROWS`（超出行数上限）、`NL2SQL_NO_RESULT`（查无结果 0 条）、`NL2SQL_EXECUTION_FAILED`（字段不存在 / 表不存在 / 语法错误 / 连接失败等）。均返回结构化字段，不直接抛原始技术报错。
+- **审计**：`audit_logs` 增加 `qa_mode`、`nl2sql_query`（生成的 SQL）、`nl2sql_table`、`nl2sql_status`（`ok/disabled/generation_failed/invalid_sql/forbidden_table/timeout/too_many_rows/no_result/execution_failed`）、`nl2sql_error`；每次问答记录模式、SQL、目标表、耗时、执行状态、失败原因；审计列表 / 详情 / CSV 导出保留原有字段并包含新字段。
 
 ## 知识图谱与 GraphRAG
 
@@ -408,6 +422,20 @@ curl.exe -b cookies.txt -H "Content-Type: application/json" --data-binary "@ques
     - **多模态上传**：上传 `.png/.jpg` 返回文本由 OCR 提取、`GET /api/documents/{id}` 可预览原图；上传 `.mp3/.mp4` 转写成功，`/api/chat` 的 `sources` 含 `timestamp`/`frame_pos`（如 `0`、`12` 秒）可定位原音频第几秒；超过 `MEDIA_MAX_BYTES`/`IMAGE_MAX_HEIGHT`/`MEDIA_MAX_DURATION_SECONDS` 返回明确错误；未配置 ASR 时返回“未配置 ASR 服务…”；
     - **来源字段**：`POST /api/documents` 成功项含 `source_type="upload"`；同步入库文档 `GET /api/documents` 显示对应 `source_type/source_url/source_path`；`/api/chat` 的 `sources` 含 `source_type/source_url/source_path/timestamp/frame_pos`（原字段不变）；
     - **扫描 PDF**：上传扫描版 PDF 仍逐页渲染 PNG 后 OCR，无 `application/pdf` 400 错误。
+22. 第 5 步（智能问数 NL2SQL）验收：
+    - **业务库初始化**：重启后 `docker compose exec postgres psql -U root -d biz -c "\dt"` 应含 6 张测试表；重复重启 `SELECT COUNT(*) FROM students` 保持 14（不重复插脏数据）；
+    - **只读账号**：`docker compose exec postgres psql -U biz_readonly -d biz -c "SELECT COUNT(*) FROM students"` 可查（本部门上下文下由 RLS 控制）；`-c "DELETE FROM students"` 报错（default_transaction_read_only / 无写权限）；
+    - **正常问数**：登录 A_user（department_id=1）后：
+      ```powershell
+      curl.exe -b a.txt -H "Content-Type: application/json" -d "{\"question\":\"2026级软件技术专业有多少男生\",\"qa_mode\":\"db\"}" http://localhost:8000/api/chat
+      ```
+      返回 `qa_mode="db"`、`data_query` 含 `columns`、`rows`（二维数组，如种子数据下为 `[[5]]`）、`summary`、`table`（如 `students,classes,majors`）、`sql`、`row_count=1`；`sources=[]`、`error_code=null`、`graph_provenance=null`；
+    - **制度类走 file**：`{"question":"请假流程是什么？"}` 或 `qa_mode=file` → `qa_mode="file"`、`data_query=null`，原 RAG `sources` 正常返回；
+    - **auto 路由**：“奖学金制度有哪些规定” → `file`；“各专业学生人数统计排名” → `db`；
+    - **安全拦截（均返回明确 error_code）**：诱导 `UPDATE/DELETE/DROP` 或多语句 `SELECT 1; DROP TABLE students` → `NL2SQL_INVALID_SQL`（或被只读账号拒绝）；查 `users`/`audit_logs` 或 `pg_catalog.pg_tables`/`information_schema.tables` → `NL2SQL_FORBIDDEN_TABLE`；A 部门用户问 B 部门数据 → RLS 仅返回本部门范围（通常 `NL2SQL_NO_RESULT`），不泄露 B 部门数据；
+    - **异常情况**：无法生成 SQL → `NL2SQL_GENERATION_FAILED`；设置大查询/极小 `NL2SQL_TIMEOUT` → `NL2SQL_TIMEOUT`；`NL2SQL_MAX_ROWS=2` 查全表 → `NL2SQL_TOO_MANY_ROWS`；无匹配条件 → `NL2SQL_NO_RESULT`；`NL2SQL_ENABLED=false` → `NL2SQL_DISABLED`；
+    - **审计**：`SELECT question, qa_mode, nl2sql_query, nl2sql_table, nl2sql_status, nl2sql_error FROM audit_logs ORDER BY id DESC LIMIT 5;` 可查模式/SQL/表/状态/失败原因；审计列表、详情、`/export` CSV 均含上述新字段；
+    - **回归**：`qa_mode=file`（或 auto→file）时 RAG/GraphRAG 逻辑不变（仅追加 `qa_mode="file"`、`data_query=null`、`error_code=null`、`error_message=null`、`retrieval_mode` 字段）。
 
 ## 配置（.env）
 
@@ -469,6 +497,13 @@ cp .env.example .env              # Windows PowerShell: Copy-Item .env.example .
 | `SOURCE_FTP_TIMEOUT` / `SOURCE_DB_TIMEOUT` / `SOURCE_DB_MAX_ROWS` | `20` / `15` / `500` | FTP / DB 超时与 DB 行数上限 |
 | `SOURCE_API_TIMEOUT` / `SOURCE_API_MAX_PAGES` | `20` / `20` | API 超时与分页上限 |
 | `SOURCE_SCHEDULER_INTERVAL_SECONDS` | `60` | 定时同步调度检查间隔（秒） |
+| `NL2SQL_ENABLED` | `true` | 是否启用智能问数（db 模式）；`false` 时返回 `NL2SQL_DISABLED` |
+| `NL2SQL_DSN` | 自动拼接（默认 `postgresql://biz_readonly:biz_readonly_pwd@postgres:5432/biz`） | 业务库只读连接串（必须使用只读账号） |
+| `NL2SQL_USER` / `NL2SQL_PASSWORD` / `NL2SQL_DB_NAME` | `biz_readonly` / `biz_readonly_pwd` / `biz` | 业务测试库只读账号 / 密码 / 库名（初始化 biz 时使用） |
+| `NL2SQL_MAX_ROWS` / `NL2SQL_TIMEOUT` | `200` / `10` | 单次查询最大返回行数 / 执行超时（秒） |
+| `NL2SQL_BLOCKED_TABLES` | `audit_logs,users,sessions` | 禁止访问的表（逗号分隔；另禁止 pg_catalog/information_schema/pg_*） |
+| `NL2SQL_SCHEMA_TEXT` / `NL2SQL_SCHEMA_FILE` | 空 | 表结构说明文本 / 文件路径（均空时使用内置六表说明） |
+| `NL2SQL_MODEL_PROVIDER` / `NL2SQL_MODEL` | 空 | 可选：单独指定生成 SQL 的模型（空则复用 `CHAT_PROVIDER` / 当前对话模型） |
 
 云端模式示例：
 

@@ -12,3 +12,4 @@ class ChatRequest(BaseModel):
     top_k: int = 5
     retrieval_mode: str = "rag"  # rag | graphrag
     scene_id: int | None = None  # graphrag 可选：限定当前场景
+    qa_mode: str = "auto"  # auto | file | db（独立于 retrieval_mode）
