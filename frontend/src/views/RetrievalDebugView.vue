@@ -70,8 +70,10 @@
           <thead>
             <tr>
               <th>文件名</th>
+              <th>来源类型</th>
+              <th>来源地址</th>
               <th>片段号</th>
-              <th>页码 / 章节</th>
+              <th>页码 / 时间戳</th>
               <th>分数</th>
               <th>低于阈值</th>
               <th>可疑</th>
@@ -82,6 +84,10 @@
           <tbody>
             <tr v-for="(hit, i) in result.hits" :key="i">
               <td class="ellipsis" :title="hit.filename">{{ hit.filename || '—' }}</td>
+              <td>{{ sourceTypeLabel(hit.source_type) }}</td>
+              <td class="ellipsis" :title="hit.source_url || hit.source_path || ''">
+                {{ hit.source_url || hit.source_path || '—' }}
+              </td>
               <td>{{ hit.chunk_index }}</td>
               <td>{{ formatLocation(hit) }}</td>
               <td>{{ formatScore(hit.score) }}</td>
@@ -97,7 +103,7 @@
               <td class="hit-text" :title="hit.text">{{ hit.text || '—' }}</td>
             </tr>
             <tr v-if="result.hits.length === 0">
-              <td colspan="8" class="empty">未命中任何片段</td>
+              <td colspan="10" class="empty">未命中任何片段</td>
             </tr>
           </tbody>
         </table>
@@ -110,7 +116,15 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import AdminNav from '../components/AdminNav.vue'
-import { api, DEFAULT_TOP_K, getErrorMessage, mock, USE_MOCK } from '../api/knowledge'
+import {
+  api,
+  DEFAULT_TOP_K,
+  formatTimestamp,
+  getErrorMessage,
+  mock,
+  USE_MOCK,
+  sourceTypeLabel
+} from '../api/knowledge'
 
 const question = ref('')
 const topK = ref(DEFAULT_TOP_K)
@@ -129,6 +143,8 @@ function formatLocation(hit) {
   const parts = []
   if (hit.page) parts.push(`第 ${hit.page} 页`)
   if (hit.chapter) parts.push(hit.chapter)
+  const ts = formatTimestamp(hit.timestamp ?? hit.frame_pos)
+  if (ts) parts.push(`第 ${ts} 秒`)
   return parts.length ? parts.join(' · ') : '—'
 }
 

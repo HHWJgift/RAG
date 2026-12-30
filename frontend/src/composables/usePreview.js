@@ -44,7 +44,16 @@ export function usePreview(showToast = () => {}) {
       } else {
         const blob = USE_MOCK ? await mock.getDocument(doc.id) : await api.getDocument(doc.id)
         const type = String(blob?.type || '')
-        if (type.includes('pdf') || type.startsWith('image/')) {
+        const ext = name.split('.').pop().toLowerCase()
+        const isMedia =
+          ['jpg', 'jpeg', 'png', 'webp', 'mp4', 'mov', 'mp3', 'wav', 'm4a'].includes(ext)
+        if (
+          isMedia ||
+          type.includes('pdf') ||
+          type.startsWith('image/') ||
+          type.startsWith('video/') ||
+          type.startsWith('audio/')
+        ) {
           previewUrl.value = URL.createObjectURL(blob)
         } else {
           previewContent.value = typeof blob?.text === 'function' ? await blob.text() : String(blob || '')

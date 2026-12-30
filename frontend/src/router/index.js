@@ -46,6 +46,12 @@ const router = createRouter({
       component: () => import('../views/GraphView.vue'),
       meta: { requiresAuth: true, requiresAdmin: true }
     },
+    {
+      path: '/admin/sources',
+      name: 'admin-sources',
+      component: () => import('../views/SourcesAdminView.vue'),
+      meta: { requiresAuth: true, requiresAdmin: true }
+    },
     { path: '/:pathMatch(.*)*', redirect: '/' }
   ]
 })

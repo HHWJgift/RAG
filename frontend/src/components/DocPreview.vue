@@ -19,14 +19,22 @@
           <span>📄 {{ currentDoc.name }}</span>
           <span>预览内容</span>
         </div>
+        <div class="preview-source">
+          <span class="source-chip">{{ sourceTypeLabel(currentDoc.source_type) }}</span>
+          <span v-if="sourceAddress" class="source-address">{{ sourceAddress }}</span>
+        </div>
         <div v-if="previewAnchor" class="preview-locate">
           <span class="locate-tag">📍 引用定位</span>
           <span v-if="anchorChapter">第 {{ anchorChapter }} 章 · </span>
           <span v-if="anchorPage">第 {{ anchorPage }} 页</span>
+          <span v-if="anchorTimestamp">第 {{ anchorTimestamp }} 秒</span>
           <span class="locate-frag" v-if="anchorChunk !== '' && anchorChunk != null">（片段 {{ anchorChunk }}）</span>
         </div>
         <div v-if="previewLoading" class="preview-state">预览加载中…</div>
         <div v-else-if="previewError" class="preview-state error">{{ previewError }}</div>
+        <img v-else-if="previewUrl && previewKind === 'image'" :src="previewUrl" :alt="currentDoc.name" class="preview-img" />
+        <video v-else-if="previewUrl && previewKind === 'video'" ref="mediaRef" :src="previewUrl" controls class="preview-media"></video>
+        <audio v-else-if="previewUrl && previewKind === 'audio'" ref="mediaRef" :src="previewUrl" controls class="preview-media"></audio>
         <iframe v-else-if="previewUrl" :src="iframeSrc" class="preview-frame" title="文档预览"></iframe>
         <pre v-else v-html="highlightedContent"></pre>
       </div>
@@ -35,8 +43,14 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch, nextTick } from 'vue'
 import { useKnowledge } from '../composables/useKnowledgeBase'
+import {
+  formatTimestamp,
+  getFileCategory,
+  sourceAddress as getSourceAddress,
+  sourceTypeLabel
+} from '../api/knowledge'
 
 const {
   currentDoc,
@@ -48,6 +62,16 @@ const {
   handleDownload,
   goChat
 } = useKnowledge()
+
+const mediaRef = ref(null)
+const sourceAddress = computed(() => getSourceAddress(currentDoc.value))
+const previewKind = computed(() => {
+  const name = String(currentDoc.value?.name || currentDoc.value?.source_path || '')
+  const category = getFileCategory(name)
+  if (category === 'image') return 'image'
+  if (category === 'media') return /\.(mp4|mov|webm)$/i.test(name) ? 'video' : 'audio'
+  return 'document'
+})
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -62,6 +86,27 @@ const anchorPage = computed(() => {
   return page > 0 ? page : ''
 })
 const anchorChunk = computed(() => previewAnchor.value?.chunk_index ?? '')
+const anchorTimestamp = computed(() =>
+  formatTimestamp(previewAnchor.value?.timestamp ?? previewAnchor.value?.frame_pos)
+)
+
+// 音视频：加载完成后跳到引用时间戳所在秒
+watch(
+  [previewUrl, previewAnchor, previewLoading],
+  async () => {
+    if (previewLoading.value || !previewUrl.value || !mediaRef.value) return
+    const ts = Number(previewAnchor.value?.timestamp ?? previewAnchor.value?.frame_pos)
+    if (!Number.isFinite(ts) || ts <= 0) return
+    await nextTick()
+    const media = mediaRef.value
+    const seek = () => {
+      try { media.currentTime = ts } catch { /* 忽略未就绪的媒体 */ }
+    }
+    if (media.readyState >= 1) seek()
+    else media.addEventListener('loadedmetadata', seek, { once: true })
+  },
+  { flush: 'post' }
+)
 
 // PDF/图片：用 #page=N 让浏览器跳到引用所在页
 const iframeSrc = computed(() => {
@@ -235,6 +280,40 @@ const highlightedContent = computed(() => {
   height: 70vh;
   border: none;
   background: #f8fafc;
+}
+.preview-img {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  margin: 20px auto;
+  border-radius: 10px;
+}
+.preview-media {
+  display: block;
+  width: 100%;
+  max-height: 70vh;
+  margin: 20px 0;
+  background: #0f172a;
+  border-radius: 10px;
+}
+.preview-source {
+  padding: 10px 24px;
+  background: #f8fafc;
+  border-bottom: 1px solid #eef1f6;
+  font-size: 12px;
+  color: #64748b;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  word-break: break-all;
+}
+.source-chip {
+  flex-shrink: 0;
+  background: #eff6ff;
+  color: #1d4ed8;
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-weight: 500;
 }
 
 /* ===== 响应式 ===== */

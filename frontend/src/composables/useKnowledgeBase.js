@@ -76,12 +76,16 @@ export function createKnowledgeBase() {
     const source = citation.source || {}
     const doc = {
       id: source.document_id,
-      name: source.filename || source.name || '未知文档'
+      name: source.filename || source.name || source.source_path || '未知文档',
+      source_type: source.source_type,
+      source_url: source.source_url,
+      source_path: source.source_path
     }
     const anchor = {
       chapter: source.chapter || '',
       page: source.page || 0,
       chunk_index: source.chunk_index,
+      timestamp: source.timestamp ?? source.frame_pos,
       text: source.text || ''
     }
     chat.closeCitation()

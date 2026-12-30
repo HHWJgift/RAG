@@ -1,5 +1,17 @@
 import { ref, computed } from 'vue'
-import { api, mock, USE_MOCK } from '../api/knowledge'
+import {
+  api,
+  mock,
+  USE_MOCK,
+  MAX_FILE_SIZE,
+  getFileCategory
+} from '../api/knowledge'
+
+const ALLOWED_EXTENSIONS = [
+  'pdf', 'docx', 'txt', 'md',
+  'jpg', 'jpeg', 'png', 'webp',
+  'mp3', 'wav', 'm4a', 'mp4', 'mov'
+]
 
 function extractError(err, fallback) {
   const data = err?.response?.data
@@ -12,10 +24,16 @@ export function useDocuments({ showToast, preview }) {
   const searchVisible = ref(false)
   const searchKey = ref('') // 输入框里的临时搜索词
   const appliedSearchKey = ref('') // 已应用的搜索词，只有点“搜索”才更新
+  // 来源类型筛选：'' 表示全部；取值 upload / web / ftp / db / api
+  const sourceTypeFilter = ref('')
   const filterDocList = computed(() => {
     const key = appliedSearchKey.value.trim().toLowerCase()
-    if (!key) return docList.value
-    return docList.value.filter((item) => item.name.toLowerCase().includes(key))
+    const type = sourceTypeFilter.value
+    return docList.value.filter((item) => {
+      if (type && (item.source_type || 'upload') !== type) return false
+      if (!key) return true
+      return item.name.toLowerCase().includes(key)
+    })
   })
   function openSearch() {
     searchKey.value = appliedSearchKey.value
@@ -95,23 +113,38 @@ export function useDocuments({ showToast, preview }) {
     }
   }
 
-  const MAX_FILE_SIZE = 50 * 1024 * 1024 // 50MB
+  // 上传中进度（0-100），供侧边栏显示进度条
+  const uploading = ref(false)
+  const uploadProgress = ref(0)
+
   async function handleFileSelect(e) {
     const files = Array.from(e.target.files || [])
     if (!files.length) return
 
-    const validFiles = files.filter((file) => file.size <= MAX_FILE_SIZE)
-    let oversize = files.length - validFiles.length
-    let added = 0
-    let uploadError = ''
-    const failedDetails = [] // 后端逐项返回的失败：文件名 + 原因
+    const validFiles = []
+    const failedDetails = [] // 逐文件列出：文件名 + 原因（格式不支持 / 超限 / 后端失败）
+    files.forEach((file) => {
+      const ext = String(file.name || '').split('.').pop().toLowerCase()
+      if (!ALLOWED_EXTENSIONS.includes(ext)) {
+        failedDetails.push(`${file.name}（不支持的格式 .${ext || '未知'}）`)
+      } else if (file.size > MAX_FILE_SIZE) {
+        failedDetails.push(`${file.name}（超过 50MB 上限）`)
+      } else {
+        validFiles.push(file)
+      }
+    })
 
+    let added = 0
     if (validFiles.length) {
+      uploading.value = true
+      uploadProgress.value = 0
+      const onProgress = (p) => { uploadProgress.value = p }
       try {
         if (USE_MOCK) {
           // mock 模式：按约定表结构返回上传结果，再补成列表项
-          const results = await mock.uploadDocument(validFiles)
+          const results = await mock.uploadDocument(validFiles, onProgress)
           results.forEach((result, index) => {
+            const sourcePath = result.source_path || result.filename
             docList.value.push({
               id: result.document_id,
               name: result.filename,
@@ -119,6 +152,12 @@ export function useDocuments({ showToast, preview }) {
               size: validFiles[index]?.size ?? 0,
               version: 1,
               is_current: true,
+              source_type: result.source_type || 'upload',
+              source_url: result.source_url || '',
+              source_path: sourcePath,
+              source_meta: getFileCategory(result.filename) === 'document'
+                ? null
+                : { media_kind: getFileCategory(result.filename) },
               created_at: new Date().toISOString()
             })
           })
@@ -127,7 +166,7 @@ export function useDocuments({ showToast, preview }) {
           // 真实模式：按约定表用一个请求传多个文件，字段名为 files
           const formData = new FormData()
           validFiles.forEach((file) => formData.append('files', file))
-          const results = await api.uploadDocument(formData)
+          const results = await api.uploadDocument(formData, onProgress)
           if (Array.isArray(results)) {
             results.forEach((result, index) => {
               if (result.status === 'ok' || result.status === 'success') {
@@ -144,9 +183,11 @@ export function useDocuments({ showToast, preview }) {
         }
       } catch (err) {
         console.error(err)
-        uploadError = extractError(err, '上传失败')
-        oversize = 0
+        const uploadError = extractError(err, '上传失败')
         failedDetails.push(...validFiles.map((file) => `${file.name}（${uploadError}）`))
+      } finally {
+        uploading.value = false
+        uploadProgress.value = 0
       }
     }
 
@@ -154,7 +195,6 @@ export function useDocuments({ showToast, preview }) {
     e.target.value = ''
     let tip = ''
     if (added) tip += `成功添加 ${added} 个文档`
-    if (oversize) tip += `${tip ? '，' : ''}${oversize} 个文件超过 50MB`
     if (failedDetails.length) {
       tip += `${tip ? '，' : ''}${failedDetails.length} 个文件上传失败：${failedDetails.join('；')}`
     }
@@ -166,6 +206,7 @@ export function useDocuments({ showToast, preview }) {
     searchVisible,
     searchKey,
     appliedSearchKey,
+    sourceTypeFilter,
     filterDocList,
     openSearch,
     doSearch,
@@ -181,6 +222,8 @@ export function useDocuments({ showToast, preview }) {
     confirmDelete,
     doDelete,
     triggerUpload,
-    handleFileSelect
+    handleFileSelect,
+    uploading,
+    uploadProgress
   }
 }

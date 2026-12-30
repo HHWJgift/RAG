@@ -1,5 +1,11 @@
 import { ref, nextTick, watch } from 'vue'
-import { api, mock, USE_MOCK } from '../api/knowledge'
+import {
+  api,
+  mock,
+  USE_MOCK,
+  formatTimestamp,
+  sourceTypeLabel
+} from '../api/knowledge'
 import { authStore } from './useAuth'
 
 const CHAT_STORAGE_PREFIX = 'rag-ui-messages:'
@@ -84,14 +90,19 @@ export function useChat({ nextId, showToast }) {
     }
   }
 
-  // 把 sources 统一格式化成文字：兼容字符串数组和对象数组
+  // 把 sources 统一格式化成文字：兼容字符串数组和对象数组，附来源类型与时间戳
   function formatSources(sources) {
     if (!Array.isArray(sources)) return ''
     return sources
       .map((item) => {
         if (typeof item === 'string') return item
         if (item && typeof item === 'object') {
-          return item.name || item.title || item.fileName || ''
+          const name = item.name || item.title || item.fileName || item.source_path || item.source_url || ''
+          const parts = [name]
+          if (item.source_type) parts.push(sourceTypeLabel(item.source_type))
+          const ts = formatTimestamp(item.timestamp ?? item.frame_pos)
+          if (ts) parts.push(`${ts}`)
+          return parts.filter(Boolean).join(' · ')
         }
         return String(item)
       })

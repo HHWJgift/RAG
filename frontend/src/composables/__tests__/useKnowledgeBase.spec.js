@@ -16,6 +16,10 @@ if (typeof globalThis.localStorage === 'undefined') {
 // mock API 模块：让 mock 方法立即返回，避免 1.4 秒等待；USE_MOCK 保持 true
 vi.mock('../../api/knowledge', () => ({
   USE_MOCK: true,
+  MAX_FILE_SIZE: 50 * 1024 * 1024,
+  getFileCategory: () => 'document',
+  sourceTypeLabel: (type) => ({ upload: '本地上传', web: '网页', ftp: 'FTP', db: '数据库', api: 'API' }[type] || type || '本地上传'),
+  formatTimestamp: () => '',
   api: {
     getDocuments: vi.fn(),
     uploadDocument: vi.fn(),

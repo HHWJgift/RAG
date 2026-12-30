@@ -33,6 +33,8 @@
             <tr>
               <th>ID</th>
               <th>文件名</th>
+              <th>来源类型</th>
+              <th>来源地址</th>
               <th>部门</th>
               <th>上传人</th>
               <th>版本</th>
@@ -47,6 +49,10 @@
             <tr v-for="item in data.items" :key="item.id">
               <td>{{ item.id }}</td>
               <td class="ellipsis" :title="item.filename">{{ item.filename }}</td>
+              <td>{{ sourceTypeLabel(item.source_type) }}</td>
+              <td class="ellipsis" :title="item.source_url || item.source_path || ''">
+                {{ item.source_url || item.source_path || '—' }}
+              </td>
               <td>{{ item.department_name || item.department_id }}</td>
               <td>{{ item.uploader || '—' }}</td>
               <td>v{{ item.version }}</td>
@@ -83,7 +89,7 @@
               </td>
             </tr>
             <tr v-if="data.items.length === 0">
-              <td colspan="10" class="empty">暂无文档</td>
+              <td colspan="12" class="empty">暂无文档</td>
             </tr>
           </tbody>
         </table>
@@ -131,7 +137,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import AdminNav from '../components/AdminNav.vue'
-import { api, getErrorMessage, mock, USE_MOCK } from '../api/knowledge'
+import { api, getErrorMessage, mock, USE_MOCK, sourceTypeLabel } from '../api/knowledge'
 
 const filters = reactive({ department_id: '', keyword: '', page: 1, page_size: 20 })
 const data = reactive({ total: 0, page: 1, page_size: 20, items: [] })

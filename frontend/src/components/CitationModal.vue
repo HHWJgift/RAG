@@ -8,8 +8,20 @@
       <div class="modal-body">
         <dl class="cite-meta">
           <div class="meta-row">
+            <dt>来源类型</dt>
+            <dd>{{ sourceTypeText }}</dd>
+          </div>
+          <div class="meta-row">
             <dt>来源文件</dt>
             <dd>{{ fileName }}</dd>
+          </div>
+          <div class="meta-row" v-if="sourceAddressText !== fileName">
+            <dt>来源地址</dt>
+            <dd class="addr">{{ sourceAddressText }}</dd>
+          </div>
+          <div class="meta-row" v-if="locationText">
+            <dt>位置</dt>
+            <dd>{{ locationText }}</dd>
           </div>
           <div class="meta-row">
             <dt>相关度</dt>
@@ -17,6 +29,14 @@
           </div>
         </dl>
         <div class="cite-text">{{ originalText }}</div>
+        <div v-if="mediaKind === 'image'" class="media-block">
+          <img :src="mediaUrl" :alt="fileName" class="media-img" />
+        </div>
+        <div v-else-if="mediaKind === 'media'" class="media-block">
+          <video v-if="isVideo" :src="mediaUrl" controls class="media-video"></video>
+          <audio v-else :src="mediaUrl" controls class="media-audio"></audio>
+          <button class="media-download" @click="downloadMedia">下载原文件</button>
+        </div>
       </div>
       <div class="modal-foot">
         <button class="btn-cancel" @click="closeCitation">关闭</button>
@@ -27,11 +47,20 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch, onUnmounted } from 'vue'
 import { useKnowledge } from '../composables/useKnowledgeBase'
 import { useFocusTrap } from '../composables/useFocusTrap'
+import {
+  api,
+  mock,
+  USE_MOCK,
+  getFileCategory,
+  sourceAddress,
+  sourceLocationText,
+  sourceTypeLabel
+} from '../api/knowledge'
 
-const { activeCitation, closeCitation, locateCitation } = useKnowledge()
+const { activeCitation, closeCitation, locateCitation, handleDownload } = useKnowledge()
 
 const visible = computed(() => !!activeCitation.value)
 const boxRef = ref(null)
@@ -39,11 +68,51 @@ useFocusTrap(visible, boxRef)
 
 const source = computed(() => activeCitation.value?.source || {})
 const fileName = computed(() => source.value.filename || source.value.name || '未知文件')
+const sourceTypeText = computed(() => sourceTypeLabel(source.value.source_type))
+const sourceAddressText = computed(() => sourceAddress(source.value))
+const locationText = computed(() => sourceLocationText(source.value))
 const scoreText = computed(() => {
   const score = source.value.score
   return typeof score === 'number' ? score.toFixed(2) : '—'
 })
 const originalText = computed(() => source.value.text || '（无原文片段）')
+
+// 图片原图 / 音视频播放：按需拉取原文件流
+const mediaUrl = ref('')
+const mediaName = computed(() => source.value.source_path || source.value.filename || '')
+const mediaKind = computed(() => getFileCategory(mediaName.value))
+const isVideo = computed(() => /\.(mp4|mov|webm)$/i.test(mediaName.value))
+
+function revokeMediaUrl() {
+  if (mediaUrl.value && typeof URL.revokeObjectURL === 'function') {
+    URL.revokeObjectURL(mediaUrl.value)
+  }
+  mediaUrl.value = ''
+}
+
+watch(
+  () => activeCitation.value?.source,
+  async (src) => {
+    revokeMediaUrl()
+    const docId = src?.document_id
+    const name = src?.source_path || src?.filename || ''
+    const kind = getFileCategory(name)
+    if (docId == null || kind === 'document') return
+    try {
+      const blob = USE_MOCK ? await mock.getDocument(docId) : await api.getDocument(docId)
+      mediaUrl.value = URL.createObjectURL(blob)
+    } catch (err) {
+      console.error(err)
+    }
+  },
+  { immediate: true }
+)
+
+function downloadMedia() {
+  handleDownload({ id: source.value.document_id, name: fileName.value })
+}
+
+onUnmounted(revokeMediaUrl)
 </script>
 
 <style scoped>
@@ -104,6 +173,37 @@ const originalText = computed(() => source.value.text || '（无原文片段）'
 .meta-row dd {
   margin: 0;
   word-break: break-all;
+}
+.meta-row dd.addr {
+  color: #2563eb;
+}
+.media-block {
+  margin-top: 14px;
+  padding: 12px;
+  background: #f8fafc;
+  border: 1px solid #eef1f6;
+  border-radius: 12px;
+  text-align: center;
+}
+.media-img,
+.media-video {
+  max-width: 100%;
+  max-height: 40vh;
+  border-radius: 8px;
+}
+.media-audio {
+  width: 100%;
+}
+.media-download {
+  display: block;
+  margin: 10px auto 0;
+  padding: 7px 14px;
+  border: 1px solid #e2e8f0;
+  background: #fff;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  color: #2563eb;
 }
 .cite-text {
   background: #f8fafc;
